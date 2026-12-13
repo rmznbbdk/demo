@@ -1,1 +1,96 @@
-[]
+[
+  {
+    "username": "a",
+    "password": "$2b$10$IXS1mXS.1IdUtxFJ97uvVeUk4DjROSkFiqecIsxNZ1YI8seGW6sF6",
+    "x": 893.7924114597386,
+    "y": 542.9859030248228,
+    "gold": 78,
+    "level": 2,
+    "bossKills": 11,
+    "totalBossKills": 11,
+    "pvpEnabled": false,
+    "claimedQuests": [],
+    "inventory": [
+      {
+        "id": "sword",
+        "name": "sword",
+        "type": "weapon",
+        "rarity": "common",
+        "quantity": 1,
+        "attackPower": 10,
+        "defense": 0
+      }
+    ],
+    "equipped": {
+      "weapon": "sword",
+      "armor": null,
+      "accessory": null
+    },
+    "friendRequests": [],
+    "friends": [],
+    "xp": 130
+  },
+  {
+    "username": "b",
+    "password": "$2b$10$JjRCEeXrB7ZL/cfE.CaWTea2gpiDbPLhCCGqSuhjLnoMfREKWZAza",
+    "x": 721.041985163552,
+    "y": 508.0328899578814,
+    "gold": 1,
+    "level": 1,
+    "bossKills": 0,
+    "totalBossKills": 0,
+    "pvpEnabled": true,
+    "claimedQuests": [],
+    "inventory": [
+      {
+        "id": "sword",
+        "name": "sword",
+        "type": "weapon",
+        "rarity": "common",
+        "quantity": 1,
+        "attackPower": 10,
+        "defense": 0
+      }
+    ],
+    "equipped": {
+      "weapon": "sword",
+      "armor": null,
+      "accessory": null
+    },
+    "friendRequests": [],
+    "friends": [],
+    "clan": "qwqwqq",
+    "clanRole": "leader"
+  },
+  {
+    "username": "c",
+    "password": "$2b$10$ds0xdbQyZKz9s9AXKyt4nuUUZ8mDGFQjj7qvku8hr/D1lrtF8Zg0.",
+    "x": 722.200093506282,
+    "y": 490.16573542103225,
+    "gold": 0,
+    "level": 1,
+    "xp": 0,
+    "bossKills": 0,
+    "totalBossKills": 0,
+    "pvpEnabled": false,
+    "claimedQuests": [],
+    "inventory": [
+      {
+        "id": "sword",
+        "name": "sword",
+        "type": "weapon",
+        "rarity": "common",
+        "quantity": 1,
+        "attackPower": 10,
+        "defense": 0
+      }
+    ],
+    "equipped": {
+      "weapon": null,
+      "armor": null,
+      "accessory": null
+    },
+    "friends": [],
+    "friendRequests": []
+  }
+]

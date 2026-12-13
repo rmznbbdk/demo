@@ -16,6 +16,19 @@ const io = socketIO(server, {
 });
 
 app.use(express.json());
+// Gizli dosyalar tarayıcıdan indirilemesin (şifreler data.json içinde)
+app.use((req, res, next) => {
+  let p;
+  try { p = decodeURIComponent(req.path).toLowerCase(); } catch (e) { return res.status(400).end(); }
+  if (/data\.json|server\.js|package(-lock)?\.json|node_modules|\.env|~/.test(p)) return res.status(404).end();
+  next();
+});
+// Tarayıcıya içerik (CONTENT) + game.js birlikte gider (game.html'e dokunmaya gerek yok)
+app.get('/game.js', (req, res) => {
+  const fsx = require('fs');
+  const read = f => fsx.readFileSync(__dirname + '/' + f, 'utf8');
+  res.set('Cache-Control', 'no-store').type('application/javascript').send('var CONTENT = ' + JSON.stringify(CONTENT) + ';\n' + read('game.js'));
+});
 app.use(express.static(__dirname));
 
 const players = {};
@@ -36,17 +49,57 @@ function loadUsersFromDisk() {
 }
 
 let users = loadUsersFromDisk();
+// =====================================================================
+//  OYUN İÇERİĞİ: yeni harita, boss, silah, zırh, görev buradan eklenir.
+//  Bu bölümü düzenle, kaydet -> sunucuyu yeniden başlat -> Ctrl+F5.  PNG'ler server.js'in yanına.
+// =====================================================================
+const CONTENT = {
+
+  // HARİTALAR + BOSSLAR
+  // id benzersiz olsun (boss6, boss7...). open: false olan haritada görünmez.
+  // drops: boss'u son vuran oyuncuya şansla düşer. chance 0.05 = %5
+  //        örnek -> drops: [{ item: 'alev_zirhi', chance: 0.05 }]
+  bosses: [
+    { id: 'boss1', name: 'Red Moglin',  mapImage: 'boss_map.png',  bossImage: 'boss.png',  color: 0xff4444, health: 250, attack: 5,  gold: 5,  xp: 25, open: true,  drops: [] },
+    { id: 'boss2', name: 'Christmas',    mapImage: 'boss_map2.png', bossImage: 'boss2.png', color: 0x44c8ff, health: 350, attack: 7,  gold: 8,  xp: 40, open: true,  drops: [] },
+    { id: 'boss3', name: 'Kayıp Tapınak',   mapImage: 'boss_map3.png', bossImage: 'boss3.png', color: 0xddbb55, health: 450, attack: 9,  gold: 12, xp: 60, open: false, drops: [] },
+    { id: 'boss4', name: 'Karanlık Orman',  mapImage: 'boss_map4.png', bossImage: 'boss4.png', color: 0x44aa55, health: 550, attack: 11, gold: 16, xp: 85, open: false, drops: [] },
+    { id: 'boss5', name: 'Gölgeler Kalesi', mapImage: 'boss_map5.png', bossImage: 'boss5.png', color: 0xaa55ff, health: 700, attack: 14, gold: 22, xp: 120, open: false, drops: [] }
+  ],
+
+  // EŞYALAR.  type: 'weapon' | 'armor' | 'accessory'
+  // shop: true ise mağazada satılır (price 0'dan büyük olmalı).
+  // örnek:
+  //  alev_zirhi: { name: 'Alev Zırhı', type: 'armor', rarity: 'common', attack: 0, defense: 3, price: 100, shop: true, image: 'alev_zirhi.png', desc: 'Sıcak tutar' },
+  items: {
+    sword: { name: 'Kılıç', type: 'weapon', rarity: 'common', attack: 10, defense: 0, price: 0, shop: true, image: 'sw1.png', desc: 'Başlangıç kılıcı' }
+  },
+
+  // GÖREVLER: target = kesilecek boss sayısı, reward = altın
+  quests: [
+    { id: 'q1', name: 'Çırak Avcı',     target: 3,  reward: 15 },
+    { id: 'q2', name: 'Canavar Avcısı', target: 10, reward: 40 },
+    { id: 'q3', name: 'Şampiyon',       target: 25, reward: 100 },
+    { id: 'q4', name: 'Efsane Savaşçı', target: 50, reward: 250 }
+  ]
+};
+
 const BOSS_RESPAWN_TIME = 10000;
+
+// ---- Seviye / XP Sistemi ----
+const MAX_LEVEL = 100;
+const PVP_KILL_XP = 40;                  // PvP'de oyuncu kesince gelen XP
+const PVP_XP_REPEAT_MS = 5 * 60 * 1000;  // aynı kişiden tekrar XP alma süresi (XP kasmayı engeller)
+const pvpXpHistory = {};
+// Sonraki seviye için gereken XP: Lv1=100, Lv2=150, Lv3=200 ...
+const xpNeeded = level => 100 + (level - 1) * 50;
 const BOSS_ATTACK_INTERVAL = 3000;
 
 // ---- 5 Boss Haritası ----
-const BOSS_MAPS = [
-  { id: 'boss1', name: 'Ejderha Vadisi',   mapImage: 'boss_map1', bossImage: 'boss1', x: 1000, y: 500, maxHealth: 250, attackPower: 5,  goldReward: 5 },
-  { id: 'boss2', name: 'Buz Mağarası',     mapImage: 'boss_map2', bossImage: 'boss2', x: 1000, y: 500, maxHealth: 350, attackPower: 7,  goldReward: 8 },
-  { id: 'boss3', name: 'Kayıp Tapınak',    mapImage: 'boss_map3', bossImage: 'boss3', x: 1000, y: 500, maxHealth: 450, attackPower: 9,  goldReward: 12 },
-  { id: 'boss4', name: 'Karanlık Orman',   mapImage: 'boss_map4', bossImage: 'boss4', x: 1000, y: 500, maxHealth: 550, attackPower: 11, goldReward: 16 },
-  { id: 'boss5', name: 'Gölgeler Kalesi',  mapImage: 'boss_map5', bossImage: 'boss5', x: 1000, y: 500, maxHealth: 700, attackPower: 14, goldReward: 22 }
-];
+const BOSS_MAPS = CONTENT.bosses.map(b => ({
+  id: b.id, name: b.name, x: 1000, y: 500,
+  maxHealth: b.health, attackPower: b.attack, goldReward: b.gold, xpReward: b.xp || 20, drops: b.drops || []
+}));
 const BOSS_MAP_IDS = BOSS_MAPS.map(m => m.id);
 
 // Artık her oda kendi boss'larına sahip: bosses[roomId][mapId]
@@ -66,22 +119,18 @@ const skillLastUsed = {};
 // Oyun artık tek eşyalı: sadece kılıç var (mağazada bedava, envanterde
 // başlangıçtan itibaren hazır). Diğer tüm eşyalar (zırh, iksir, yüzük,
 // tılsım, ekstra kılıçlar) kaldırıldı.
-const ITEM_CATALOG = {
-  sword: { name: 'Kılıç', type: 'weapon', rarity: 'common', attackPower: 10, defense: 0, price: 0 }
-};
-const SHOP_ITEM_IDS = ['sword'];
+const ITEM_CATALOG = {};
+for (const [id, it] of Object.entries(CONTENT.items)) {
+  ITEM_CATALOG[id] = { ...it, attackPower: it.attack || 0 };
+}
+const SHOP_ITEM_IDS = Object.keys(CONTENT.items).filter(id => CONTENT.items[id].shop);
 
 const DEFAULT_INVENTORY = () => ([
   { id: 'sword', name: 'sword', type: 'weapon', rarity: 'common', quantity: 1, attackPower: 10, defense: 0 }
 ]);
 const DEFAULT_EQUIPPED = () => ({ weapon: null, armor: null, accessory: null });
 
-const QUESTS = [
-  { id: 'q1', name: 'Çırak Avcı',      target: 3,  reward: 15 },
-  { id: 'q2', name: 'Canavar Avcısı',  target: 10, reward: 40 },
-  { id: 'q3', name: 'Şampiyon',        target: 25, reward: 100 },
-  { id: 'q4', name: 'Efsane Savaşçı',  target: 50, reward: 250 }
-];
+const QUESTS = CONTENT.quests;
 
 function computeStats(player) {
   let attackPower = 5;
@@ -101,6 +150,7 @@ async function persistPlayer(socketId) {
   existingUsers[idx].y = p.y;
   existingUsers[idx].gold = p.gold;
   existingUsers[idx].level = p.level;
+  existingUsers[idx].xp = p.xp;
   existingUsers[idx].bossKills = p.bossKills;
   existingUsers[idx].totalBossKills = p.totalBossKills;
   existingUsers[idx].inventory = p.inventory;
@@ -108,6 +158,27 @@ async function persistPlayer(socketId) {
   existingUsers[idx].pvpEnabled = p.pvpEnabled;
   existingUsers[idx].claimedQuests = p.claimedQuests;
   await writeUsers(existingUsers);
+}
+
+// XP ekler, gerekiyorsa seviye atlatır ve oyuncuya bildirir
+function addXp(socketId, amount) {
+  const p = players[socketId];
+  if (!p) return;
+  let leveled = false;
+  if (p.level < MAX_LEVEL) {
+    p.xp = (p.xp || 0) + amount;
+    while (p.level < MAX_LEVEL && p.xp >= xpNeeded(p.level)) {
+      p.xp -= xpNeeded(p.level);
+      p.level += 1;
+      leveled = true;
+    }
+    if (p.level >= MAX_LEVEL) p.xp = 0;
+  } else {
+    amount = 0;
+  }
+  p.xpMax = xpNeeded(p.level);
+  io.to(socketId).emit('xpUpdate', { level: p.level, xp: p.xp || 0, xpMax: p.xpMax, gained: amount, maxLevel: MAX_LEVEL });
+  if (leveled) emitToRoom(p.serverRoom, 'levelUp', { id: socketId, level: p.level });
 }
 
 function canUseSkill(socketId, skillId) {
@@ -125,13 +196,39 @@ async function readUsers() {
   return users;
 }
 
+let writeQueue = Promise.resolve();
+
+// ---- Hareket kontrolü (ışınlanma / hız hilesine karşı) ----
+const MOVE_PER_SEC = 300; // oyundaki hız 200, gecikme için pay bırakıldı
+const MOVE_BURST = 300;
+const FREE_MOVE_MS = 1500; // giriş, doğma ve harita değişiminde serbest süre
+
+function isMoveAllowed(p, x, y) {
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
+  const now = Date.now();
+  p.moveBudget = Math.min(MOVE_BURST, (p.moveBudget ?? MOVE_BURST) + (now - (p.lastMoveAt || now)) / 1000 * MOVE_PER_SEC);
+  p.lastMoveAt = now;
+  if (now < (p.freeUntil || 0)) return true;
+  const dist = Math.hypot(x - p.x, y - p.y);
+  if (dist > p.moveBudget) return false;
+  p.moveBudget -= dist;
+  return true;
+}
+
 async function writeUsers(newUsers) {
   users = newUsers;
-  try {
-    await fs.promises.writeFile(DATA_FILE, JSON.stringify(users, null, 2), 'utf8');
-  } catch (err) {
-    console.error('data.json kaydedilemedi:', err.message);
-  }
+  // Yazmalar sıraya girer; önce geçici dosyaya yazılır, data.json yarım kalmaz
+  writeQueue = writeQueue.then(async () => {
+    const json = JSON.stringify(users, null, 2);
+    try {
+      await fs.promises.writeFile(DATA_FILE + '.tmp', json, 'utf8');
+      await fs.promises.rename(DATA_FILE + '.tmp', DATA_FILE);
+    } catch (err) {
+      try { await fs.promises.writeFile(DATA_FILE, json, 'utf8'); }
+      catch (e) { console.error('data.json kaydedilemedi:', e.message); }
+    }
+  });
+  return writeQueue;
 }
 
 app.post('/register', async (req, res) => {
@@ -148,6 +245,7 @@ app.post('/register', async (req, res) => {
     y: 300,
     gold: 0,
     level: 1,
+    xp: 0,
     bossKills: 0,
     totalBossKills: 0,
     pvpEnabled: false,
@@ -172,6 +270,7 @@ app.post('/login', async (req, res) => {
       y: user.y,
       gold: user.gold || 0,
       level: user.level || 1,
+      xp: user.xp || 0,
       bossKills: user.bossKills || 0,
       totalBossKills: user.totalBossKills || 0,
       pvpEnabled: user.pvpEnabled || false,
@@ -229,6 +328,7 @@ function spawnBoss(roomId, mapId) {
     level: 5,
     attackPower: config.attackPower,
     goldReward: config.goldReward,
+    xpReward: config.xpReward,
     alive: true
   };
   emitToRoom(roomId, 'bossSpawned', { mapId, boss: bosses[roomId][mapId] });
@@ -241,6 +341,58 @@ function spawnAllBossesForRoom(roomId) {
 function spawnAllBosses() {
   SERVER_ROOMS.forEach(r => spawnAllBossesForRoom(r.id));
 }
+
+// ---- Boss alan saldırısı: yerde uyarı çıkar, süre dolunca içinde kalan hasar alır ----
+const AOE_RADIUS = 75;
+const AOE_DELAY = 1300;
+const AOE_DAMAGE = 20;
+
+setInterval(() => {
+  for (const roomId in bosses) {
+    for (const mapId in bosses[roomId]) {
+      const boss = bosses[roomId][mapId];
+      if (!boss || !boss.alive) continue;
+      const here = () => Object.keys(players).filter(id =>
+        String(players[id].serverRoom) === roomId && players[id].currentMap === mapId);
+      const near = here().filter(id => Math.hypot(players[id].x - boss.x, players[id].y - boss.y) < 300);
+      if (!near.length) continue;
+
+      const target = players[near[Math.floor(Math.random() * near.length)]];
+      const zone = { mapId, x: target.x, y: target.y, r: AOE_RADIUS, ms: AOE_DELAY };
+      here().forEach(id => io.to(id).emit('bossWarning', zone));
+
+      setTimeout(() => {
+        if (bosses[roomId][mapId] !== boss || !boss.alive) return;
+        here().forEach(id => {
+          const p = players[id];
+          const dx = (p.x - zone.x) / zone.r;
+          const dy = (p.y - zone.y) / (zone.r / 2);
+          if (dx * dx + dy * dy > 1) return;
+          const damage = Math.max(1, AOE_DAMAGE - (p.defense || 0));
+          p.health -= damage;
+          emitToRoom(p.serverRoom, 'bossAttack', { targetId: id, damage, x: p.x, y: p.y });
+          if (p.health <= 0) {
+            io.to(id).emit('dead');
+            emitToRoom(p.serverRoom, 'playerDied', id);
+            persistPlayer(id);
+            delete players[id];
+          } else {
+            io.to(id).emit('updateHealth', p.health);
+            emitToRoom(p.serverRoom, 'playerHealthUpdate', { id, health: p.health });
+          }
+        });
+      }, AOE_DELAY);
+    }
+  }
+}, 6000);
+
+// İstemciler kimin PvP'si açık bilsin diye (skill hedefi seçimi için)
+setInterval(() => {
+  for (const id in players) {
+    const room = players[id].serverRoom;
+    io.to(id).emit('pvpList', Object.keys(players).filter(o => players[o].serverRoom === room && players[o].pvpEnabled));
+  }
+}, 1000);
 
 io.on('connection', (socket) => {
   console.log('Yeni oyuncu bağlandı:', socket.id);
@@ -267,6 +419,7 @@ io.on('connection', (socket) => {
       const user = existingUsers.find(u => u.username === decoded.username);
 
       if (user) {
+        socket.username = user.username; // sosyal sistem için
         // Aynı kullanıcı başka yerdeyse temizle
         for (let id in players) {
           if (players[id].username === user.username && id !== socket.id) {
@@ -284,6 +437,9 @@ io.on('connection', (socket) => {
           health: 100,
           gold: user.gold || 0,
           level: user.level || 1,
+          xp: user.xp || 0,
+          xpMax: xpNeeded(user.level || 1),
+          maxLevel: MAX_LEVEL,
           bossKills: user.bossKills || 0,
           totalBossKills: user.totalBossKills || 0,
           pvpEnabled: user.pvpEnabled || false,
@@ -295,7 +451,8 @@ io.on('connection', (socket) => {
           defense: 0,
           direction: 'right',
           currentMap: 'main',
-          serverRoom: socket.serverRoom
+          serverRoom: socket.serverRoom,
+          freeUntil: Date.now() + FREE_MOVE_MS
         };
 
         const stats = computeStats(players[socket.id]);
@@ -342,6 +499,7 @@ io.on('connection', (socket) => {
       const user = existingUsers.find(u => u.username === decoded.username);
 
       if (user) {
+        socket.username = user.username;
         players[socket.id] = {
           username: user.username,
           x: x,
@@ -351,18 +509,22 @@ io.on('connection', (socket) => {
           health: 100,
           gold: user.gold || 0,
           level: user.level || 1,
+          xp: user.xp || 0,
+          xpMax: xpNeeded(user.level || 1),
+          maxLevel: MAX_LEVEL,
           bossKills: user.bossKills || 0,
           totalBossKills: user.totalBossKills || 0,
           pvpEnabled: user.pvpEnabled || false,
           claimedQuests: user.claimedQuests || [],
           dailyGiftClaimed: false,
           inventory: user.inventory || DEFAULT_INVENTORY(),
-          equipped: equipped || DEFAULT_EQUIPPED(),
+          equipped: user.equipped || DEFAULT_EQUIPPED(),
           attackPower: 5,
           defense: 0,
           direction: direction,
           currentMap: currentMap,
-          serverRoom: socket.serverRoom
+          serverRoom: socket.serverRoom,
+          freeUntil: Date.now() + FREE_MOVE_MS
         };
 
         const stats = computeStats(players[socket.id]);
@@ -401,7 +563,12 @@ io.on('connection', (socket) => {
 
   socket.on('move', async (data) => {
     if (players[socket.id]) {
-      const oldX = players[socket.id].x;
+      const p = players[socket.id];
+      if (!data || !isMoveAllowed(p, data.x, data.y)) {
+        socket.emit('moveRejected', { x: p.x, y: p.y });
+        return;
+      }
+      const oldX = p.x;
       players[socket.id].x = data.x;
       players[socket.id].y = data.y;
       players[socket.id].rotation = data.rotation;
@@ -425,12 +592,22 @@ io.on('connection', (socket) => {
         direction: players[socket.id].direction,
         currentMap: players[socket.id].currentMap
       });
-      await persistPlayer(socket.id);
+      // Her adımda değil, en fazla 5 saniyede bir kaydet
+      if (Date.now() - (p.savedAt || 0) > 5000) {
+        p.savedAt = Date.now();
+        await persistPlayer(socket.id);
+      }
     }
   });
 
   socket.on('changeMap', (newMap) => {
     if (players[socket.id]) {
+      const p = players[socket.id];
+      // Serbest süre sadece gerçekten harita değişince ve art arda değilse
+      if (newMap !== p.currentMap && Date.now() - (p.mapChangedAt || 0) > 2000) {
+        p.mapChangedAt = Date.now();
+        p.freeUntil = Date.now() + FREE_MOVE_MS;
+      }
       players[socket.id].currentMap = newMap;
 
       // Eski haritadakilere "çıktı" bildir
@@ -610,7 +787,14 @@ io.on('connection', (socket) => {
         io.to(targetId).emit('dead');
         emitToRoom(socket.serverRoom, 'playerDied', targetId);
         attacker.gold += 1;
+        const xpKey = attacker.username + '>' + target.username;
+        if (Date.now() - (pvpXpHistory[xpKey] || 0) > PVP_XP_REPEAT_MS) {
+          pvpXpHistory[xpKey] = Date.now();
+          addXp(socket.id, PVP_KILL_XP);
+        }
         emitToRoom(socket.serverRoom, 'goldUpdate', { id: socket.id, gold: attacker.gold });
+        persistPlayer(socket.id);
+        persistPlayer(targetId);
         delete players[targetId];
       } else {
         io.to(targetId).emit('updateHealth', target.health);
@@ -671,6 +855,7 @@ io.on('connection', (socket) => {
                 if (attacker.health <= 0) {
                   io.to(socket.id).emit('dead');
                   emitToRoom(roomId, 'playerDied', socket.id);
+                  persistPlayer(socket.id);
                   delete players[socket.id];
                   clearInterval(attackTimers[socket.id]);
                   delete attackTimers[socket.id];
@@ -698,8 +883,21 @@ io.on('connection', (socket) => {
           if (attacker.bossKills >= 100) {
             attacker.level += 1;
             attacker.bossKills = 0;
+            attacker.xpMax = xpNeeded(attacker.level);
             emitToRoom(roomId, 'levelUp', { id: socket.id, level: attacker.level });
           }
+          addXp(socket.id, boss.xpReward || 20);
+          // Eşya düşürme (CONTENT -> drops)
+          const cfg = BOSS_MAPS.find(m => m.id === mapId);
+          (cfg ? cfg.drops : []).forEach(drop => {
+            const def = ITEM_CATALOG[drop.item];
+            if (!def || Math.random() >= drop.chance) return;
+            if (attacker.inventory.some(i => i.id === drop.item)) return;
+            attacker.inventory.push({ id: drop.item, name: drop.item, type: def.type, rarity: def.rarity,
+              quantity: 1, attackPower: def.attackPower, defense: def.defense || 0 });
+            socket.emit('inventoryUpdate', attacker.inventory);
+            socket.emit('notice', `${def.name} düştü!`);
+          });
           emitToRoom(roomId, 'goldUpdate', { id: socket.id, gold: attacker.gold });
           emitToRoom(roomId, 'bossKillsUpdate', { id: socket.id, bossKills: attacker.bossKills });
           io.to(socket.id).emit('questsUpdate', { totalBossKills: attacker.totalBossKills, claimedQuests: attacker.claimedQuests });
@@ -762,7 +960,73 @@ io.on('connection', (socket) => {
     });
   });
 
+  // ---- Sosyal: arkadaşlık + özel mesaj ----
+  const findUser = name => users.find(u => u.username === name);
+
+  socket.on('socialGet', () => sendSocialState(socket.username));
+
+  socket.on('friendAdd', async (name) => {
+    const me = findUser(socket.username);
+    const other = findUser(name);
+    if (!me || !other || me === other) return;
+    me.friends = me.friends || [];
+    me.friendRequests = me.friendRequests || [];
+    other.friendRequests = other.friendRequests || [];
+    if (me.friends.includes(name)) return socket.emit('notice', 'Zaten arkadaşsınız.');
+
+    if (me.friendRequests.includes(name)) {
+      // Karşı taraf zaten istek atmış: kabul et
+      if (me.friends.length >= MAX_FRIENDS || (other.friends || []).length >= MAX_FRIENDS) {
+        return socket.emit('notice', 'Arkadaş listesi dolu.');
+      }
+      other.friends = other.friends || [];
+      me.friends.push(name);
+      other.friends.push(me.username);
+      me.friendRequests = me.friendRequests.filter(n => n !== name);
+      other.friendRequests = other.friendRequests.filter(n => n !== me.username);
+      socket.emit('notice', `${name} artık arkadaşın!`);
+      emitToUser(name, 'notice', `${me.username} isteğini kabul etti!`);
+    } else {
+      if (other.friendRequests.includes(me.username)) return socket.emit('notice', 'İstek zaten gönderildi.');
+      if (other.friendRequests.length >= MAX_FRIENDS) return socket.emit('notice', 'Bu oyuncunun istek kutusu dolu.');
+      other.friendRequests.push(me.username);
+      socket.emit('notice', 'Arkadaşlık isteği gönderildi.');
+      emitToUser(name, 'notice', `${me.username} arkadaşlık isteği gönderdi!`);
+    }
+    sendSocialState(me.username);
+    sendSocialState(name);
+    await writeUsers(users);
+  });
+
+  // Arkadaşı siler veya gelen isteği reddeder
+  socket.on('friendRemove', async (name) => {
+    const me = findUser(socket.username);
+    const other = findUser(name);
+    if (!me || !other) return;
+    me.friends = (me.friends || []).filter(n => n !== name);
+    me.friendRequests = (me.friendRequests || []).filter(n => n !== name);
+    other.friends = (other.friends || []).filter(n => n !== me.username);
+    sendSocialState(me.username);
+    sendSocialState(name);
+    await writeUsers(users);
+  });
+
+  let lastPmAt = 0;
+  socket.on('privateMessage', (data) => {
+    const from = socket.username;
+    if (!from || !data || typeof data.text !== 'string') return;
+    const text = data.text.trim().slice(0, 150);
+    if (!text || data.to === from) return;
+    if (Date.now() - lastPmAt < 1000) return socket.emit('notice', 'Çok hızlı mesaj atıyorsun.');
+    if (!socketsOf(data.to).length) return socket.emit('notice', 'Oyuncu çevrimdışı.');
+    lastPmAt = Date.now();
+    const msg = { from, to: data.to, text };
+    emitToUser(data.to, 'privateMessage', msg);
+    socket.emit('privateMessage', msg);
+  });
+
   socket.on('disconnect', () => {
+    if (socket.username) setTimeout(() => notifyFriends(socket.username), 100);
     if (socket.serverRoom && roomLiveCounts[socket.serverRoom] != null) {
       roomLiveCounts[socket.serverRoom] = Math.max(0, roomLiveCounts[socket.serverRoom] - 1);
       io.emit('serverRoomCounts', getServerRoomsPayload());
@@ -776,10 +1040,40 @@ io.on('connection', (socket) => {
       }
       delete skillLastUsed[socket.id];
       delete chatLastSent[socket.id];
+      persistPlayer(socket.id);
       delete players[socket.id];
     }
   });
 });
+
+// ---- Sosyal yardımcıları ----
+const MAX_FRIENDS = 100;
+
+function socketsOf(username) {
+  return [...io.sockets.sockets.values()].filter(s => s.username === username);
+}
+
+function emitToUser(username, event, data) {
+  socketsOf(username).forEach(s => s.emit(event, data));
+}
+
+function sendSocialState(username) {
+  const me = users.find(u => u.username === username);
+  if (!me) return;
+  emitToUser(username, 'socialState', {
+    friends: (me.friends || []).map(name => {
+      const f = users.find(u => u.username === name);
+      return { username: name, level: (f && f.level) || 1, online: socketsOf(name).length > 0 };
+    }),
+    requests: me.friendRequests || []
+  });
+}
+
+// Biri çıkınca açık listelerdeki çevrimiçi durumu güncellensin
+function notifyFriends(username) {
+  const me = users.find(u => u.username === username);
+  if (me) (me.friends || []).forEach(sendSocialState);
+}
 
 spawnAllBosses();
 

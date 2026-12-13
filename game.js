@@ -294,8 +294,14 @@ let countdownText;
 let restartButton;
 let isDead = false;
 let attackEffects = {};
+let pvpIds = []; // PvP'si açık oyuncular (sunucudan gelir)
+let bossGlow;
 let gold = 0;
 let playerLevel = 1;
+let playerXp = 0;
+let playerXpMax = 100;
+let maxLevel = 100;
+let bottomHud;
 let bossKills = 0;
 let playerProfile;
 let inventoryOpen = false;
@@ -318,8 +324,6 @@ let shopScene = null;
 let questsScene = null;
 let playerDefense = 0;
 let playerDirection = 'right';
-let npc;
-let exclamationMark;
 let mapContainer;
 let boss;
 let bossNameText;
@@ -350,12 +354,12 @@ let skillReadyAt = [0, 0, 0, 0, 0]; // scene.time.now zaman damgaları
 // tint: aynı görseli farklı nadirlik renginde göstermek için (yeni dosya gerektirmez).
 // Oyun artık tek eşyalı: sadece kılıç (sw1.png). Diğer tüm eşyalar
 // (zırh, iksir, yüzük, tılsım, ekstra kılıçlar) kaldırıldı.
-const ITEM_VISUALS = {
-  sword: { textureKey: 'sw1' }
-};
-const ITEM_NAMES = {
-  sword: 'Kılıç'
-};
+const ITEM_VISUALS = {};
+for (const [id, it] of Object.entries(CONTENT.items)) {
+  if (it.image) ITEM_VISUALS[id] = { textureKey: 'item_' + id };
+}
+const ITEM_NAMES = {};
+for (const [id, it] of Object.entries(CONTENT.items)) ITEM_NAMES[id] = it.name;
 const RARITY_COLORS = { common: 0x999999, rare: 0x3399ff, epic: 0xaa33ff, legendary: 0xffaa00 };
 const RARITY_LABELS = { common: 'Sıradan', rare: 'Nadir', epic: 'Destansı', legendary: 'Efsanevi' };
 
@@ -413,28 +417,80 @@ function drawFancyFrame(scene, container, cx, cy, size, rarityColor, opts) {
   return frame;
 }
 
-// Büyük paneller için (envanter/mağaza pencereleri): çift kontur + 4 köşede
-// büyükçe altın elmas aksan, klasik "süslü pencere" hissi verir.
+// Büyük paneller için (tüm pencereler): AQW tarzı koyu pencere, altın çift
+// çerçeve, üstte kırmızı başlık şeridi ve köşelerde elmas süsler.
+const AQW_FONT = 'Georgia, serif';
+
 function drawPanelFrame(scene, container, w, h, borderColor) {
+  const x = -w / 2, y = -h / 2;
   const bg = scene.add.graphics();
-  bg.fillStyle(0x0a0a0a, 0.93);
-  bg.fillRoundedRect(-w / 2, -h / 2, w, h, 14);
-  bg.lineStyle(2, borderColor, 0.95);
-  bg.strokeRoundedRect(-w / 2, -h / 2, w, h, 14);
-  bg.lineStyle(1, 0x000000, 0.7);
-  bg.strokeRoundedRect(-w / 2 + 6, -h / 2 + 6, w - 12, h - 12, 10);
+  // gölge + gövde
+  bg.fillStyle(0x000000, 0.45);
+  bg.fillRoundedRect(x + 5, y + 7, w, h, 12);
+  bg.fillStyle(0x1a120d, 0.97);
+  bg.fillRoundedRect(x, y, w, h, 12);
+  // başlık şeridi
+  bg.fillStyle(0x6e0d0d, 1);
+  bg.fillRoundedRect(x + 6, y + 6, w - 12, 32, 7);
+  bg.fillStyle(0xffffff, 0.12);
+  bg.fillRoundedRect(x + 8, y + 8, w - 16, 12, 5);
+  bg.lineStyle(1.5, borderColor, 0.8);
+  bg.lineBetween(x + 8, y + 39, x + w - 8, y + 39);
+  // metal çerçeve: koyu - altın - koyu
+  bg.lineStyle(6, 0x3a2408, 1);
+  bg.strokeRoundedRect(x, y, w, h, 12);
+  bg.lineStyle(3, 0xb8862b, 1);
+  bg.strokeRoundedRect(x, y, w, h, 12);
+  bg.lineStyle(1, 0xffe9a0, 0.9);
+  bg.strokeRoundedRect(x - 1, y - 1, w + 2, h + 2, 13);
+  bg.lineStyle(1, 0x8a6a2f, 0.6);
+  bg.strokeRoundedRect(x + 6, y + 6, w - 12, h - 12, 7);
   container.add(bg);
 
+  // Pencereye tıklayınca arkadaki karakter/menü tepki vermesin
+  container.addAt(scene.add.rectangle(0, 0, w, h, 0x000000, 0.001).setInteractive(), 0);
+
   const accents = scene.add.graphics();
-  [
-    [-w / 2 + 12, -h / 2 + 12],
-    [w / 2 - 12, -h / 2 + 12],
-    [-w / 2 + 12, h / 2 - 12],
-    [w / 2 - 12, h / 2 - 12]
-  ].forEach(([px, py]) => drawDiamond(accents, px, py, 6, borderColor));
+  [[x, y], [x + w, y], [x, y + h], [x + w, y + h]].forEach(([px, py]) => {
+    drawDiamond(accents, px, py, 10, 0x3a2408);
+    drawDiamond(accents, px, py, 7, borderColor);
+    drawDiamond(accents, px, py, 3, 0x9c1414);
+  });
   container.add(accents);
 
   return bg;
+}
+
+function addPanelTitle(scene, container, h, text) {
+  const title = scene.add.text(0, -h / 2 + 22, text, {
+    fontFamily: AQW_FONT, fontSize: '21px', color: '#ffe9a8', fontStyle: 'bold', stroke: '#1c0400', strokeThickness: 4
+  }).setOrigin(0.5);
+  container.add(title);
+  return title;
+}
+
+// Kırmızı "KAPAT" düğmesi
+function addCloseButton(scene, container, h, onClose) {
+  const y = h / 2 - 21;
+  const g = scene.add.graphics();
+  const draw = (on) => {
+    g.clear();
+    g.fillStyle(on ? 0xb01c1c : 0x7a0f0f, 1);
+    g.fillRoundedRect(-55, y - 13, 110, 26, 6);
+    g.fillStyle(0xffffff, 0.13);
+    g.fillRoundedRect(-53, y - 11, 106, 10, 4);
+    g.lineStyle(2, on ? 0xffe9a0 : 0xb8862b, 1);
+    g.strokeRoundedRect(-55, y - 13, 110, 26, 6);
+  };
+  draw(false);
+  const label = scene.add.text(0, y, 'KAPAT', {
+    fontFamily: AQW_FONT, fontSize: '15px', color: '#ffffff', fontStyle: 'bold', stroke: '#1c0400', strokeThickness: 3
+  }).setOrigin(0.5);
+  const hit = scene.add.rectangle(0, y, 110, 26, 0xffffff, 0.001).setInteractive({ useHandCursor: true });
+  hit.on('pointerover', () => draw(true));
+  hit.on('pointerout', () => draw(false));
+  hit.on('pointerdown', onClose);
+  container.add([g, label, hit]);
 }
 
 // Skill fırlatma efekti için texture key. Şimdilik procedural (koddan çizilen)
@@ -449,27 +505,20 @@ function getItemVisual(id) { return ITEM_VISUALS[id] || { icon: 'icon_potion' };
 
 // Mağazada satılan eşyalar (server.js SHOP_ITEM_IDS + ITEM_CATALOG ile aynı değerler).
 // Artık tek ürün var: bedava kılıç (sw1.png).
-const SHOP_CATALOG = [
-  { id: 'sword', type: 'weapon', rarity: 'common', price: 0, attackPower: 10, desc: 'Başlangıç kılıcı' }
-];
+const SHOP_CATALOG = Object.entries(CONTENT.items)
+  .filter(([, it]) => it.shop)
+  .map(([id, it]) => ({ id, type: it.type, rarity: it.rarity, price: it.price, attackPower: it.attack, defense: it.defense, desc: it.desc }));
 
 // Görevler (server.js QUESTS ile aynı id/target/reward).
-const QUESTS = [
-  { id: 'q1', name: 'Çırak Avcı', target: 3, reward: 15 },
-  { id: 'q2', name: 'Canavar Avcısı', target: 10, reward: 40 },
-  { id: 'q3', name: 'Şampiyon', target: 25, reward: 100 },
-  { id: 'q4', name: 'Efsane Savaşçı', target: 50, reward: 250 }
-];
+const QUESTS = CONTENT.quests;
 
 // 5 Boss Haritası ayarları (server.js ile aynı id/isimler).
 // Görselleri değiştirmek için sadece bu dosya adlarındaki .png'leri
 // kendi resimlerinle değiştir, kod tarafına dokunmana gerek yok:
 //   boss_map1.png / boss1.png ... boss_map5.png / boss5.png
-const BOSS_MAPS = [
-  { id: 'boss1', name: 'Ejderha Vadisi',  mapImageKey: 'boss_map1', bossImageKey: 'boss1', spawnX: 1000, spawnY: 500, color: 0xff4444 },
-  { id: 'boss2', name: 'Buz Mağarası',    mapImageKey: 'boss_map2', bossImageKey: 'boss2', spawnX: 1000, spawnY: 500, color: 0x44c8ff },
-  
-];
+const BOSS_MAPS = CONTENT.bosses.filter(b => b.open).map(b => ({
+  id: b.id, name: b.name, mapImageKey: 'map_' + b.id, bossImageKey: 'img_' + b.id, spawnX: 1000, spawnY: 500, color: b.color
+}));
 const BOSS_MAP_IDS = BOSS_MAPS.map(m => m.id);
 
 // ---------------- YÜRÜNEBİLİR ALAN (sadece yollar) ----------------
@@ -613,6 +662,14 @@ function preload() {
   // Yükleme ekranındaki yüzde: varlıklar %90'a kadar, kalan sunucu bağlantısı.
   this.load.on('progress', (v) => setLoadingProgress(Math.round(v * 90)));
   this.load.image('main_map', 'maps.png');
+  // server.js'teki CONTENT içindeki harita, boss ve eşya görselleri
+  CONTENT.bosses.forEach(b => {
+    this.load.image('map_' + b.id, b.mapImage);
+    this.load.image('img_' + b.id, b.bossImage);
+  });
+  for (const [id, it] of Object.entries(CONTENT.items)) {
+    if (it.image) this.load.image('item_' + id, it.image);
+  }
 
   // Tek karakter: c1/c2/c3 = kılıçsız yürüme efekti kareleri (c1 = duruş/idle).
   this.load.image('c1', 'c1.png');
@@ -633,23 +690,11 @@ function preload() {
 
   this.load.image('inventory_bg', 'inventory_bg.png');
   this.load.image('attackEffect', 'attack_effect.png');
-  this.load.image('npc', 'npc.png');
-  this.load.image('exclamation', 'exclamation.png');
   this.load.image('map_ui', 'map_ui.png');
 
   // 5 boss haritası + boss görseli. boss1/boss_map1 eski tek boss ile
   // aynı dosya adlarını kullanıyor (boss.png, boss_map.png) yani hiçbir
   // dosya kaybı olmuyor; boss2-5 için 4 yeni görsel çifti eklemen yeterli.
-  this.load.image('boss_map1', 'boss_map.png');
-  this.load.image('boss1', 'boss.png');
-  this.load.image('boss_map2', 'boss_map2.png');
-  this.load.image('boss2', 'boss2.png');
-  this.load.image('boss_map3', 'boss_map3.png');
-  this.load.image('boss3', 'boss3.png');
-  this.load.image('boss_map4', 'boss_map4.png');
-  this.load.image('boss4', 'boss4.png');
-  this.load.image('boss_map5', 'boss_map5.png');
-  this.load.image('boss5', 'boss5.png');
 }
 
 // Yeni görsel dosyası eklemeden (potion/yüzük/tılsım gibi) eşyalar için basit
@@ -781,24 +826,18 @@ function create() {
 
   playerProfile = createPlayerProfile(this, GAME_WIDTH - PROFILE_W / 2 - 14, PROFILE_H / 2 + 14, '');
   playerProfile.setVisible(false);
+  positionProfileTopLeft();
+
+  bottomHud = createBottomHud(this);
+  bottomHud.setVisible(false);
 
   sideMenuContainer = createSideMenu(this);
   positionSideMenu(GAME_WIDTH);
   sideMenuContainer.setVisible(false);
 
-  healthText = this.add.text(10, 10, `Can: ${health}`, { fontSize: '20px', color: '#ffffff' });
+  healthText = this.add.text(10, 10, `Can: ${health}`, { fontSize: '20px', color: '#ffffff' }).setVisible(false);
 
   skillBarContainer = createSkillBar(this);
-
-  npc = this.add.sprite(550, 300, 'npc').setScale(1).setInteractive();
-  exclamationMark = this.add.sprite(560, 220, 'exclamation').setScale(0.5).setInteractive();
-  npc.setDepth(1);
-  exclamationMark.setDepth(2);
-
-  // NPC üzerindeki eski harita açma işlevini kaldırıyoruz, artık M tuşuyla olacak
-  exclamationMark.on('pointerdown', () => {
-    // NPC'ye başka bir işlev ekleyebilirsin, şimdilik boş bırakıyorum
-  });
 
   cursors = this.input.keyboard.createCursorKeys();
   // createCursorKeys() SPACE tuşunu da otomatik olarak "capture" eder — yani
@@ -844,9 +883,13 @@ function create() {
   });
   handleResize(this, GAME_WIDTH, GAME_HEIGHT); // ilk açılışta dünya sınırlarını/kamerayı garantiye al
 
-  this.input.on('pointerdown', (pointer) => {
+  this.input.on('pointerdown', (pointer, currentlyOver) => {
+    if (currentlyOver.length) return; // arayüz butonuna tıklandı
+    closeSocial();
     if (player && !isDead) {
       if (!isAnyPanelOpen()) {
+        // Başka oyuncuya tıklandıysa yürüme, menüyü aç
+        if (openPlayerMenuAt(pointer)) return;
         target = { x: pointer.x, y: pointer.y };
         if (target.x > player.x) {
           playerDirection = 'right';
@@ -914,6 +957,8 @@ function create() {
   }
 
   socket.emit('join', { token });
+  initSocial(this);
+  initChatDock(this);
 
   socket.on('currentPlayers', (players) => {
     finishInitialLoading();
@@ -923,6 +968,9 @@ function create() {
         playerNameText.setText(players[id].username);
         gold = players[id].gold;
         playerLevel = players[id].level;
+        playerXp = players[id].xp || 0;
+        playerXpMax = players[id].xpMax || 100;
+        maxLevel = players[id].maxLevel || 100;
         bossKills = players[id].bossKills;
         totalBossKills = players[id].totalBossKills || 0;
         claimedQuests = players[id].claimedQuests || [];
@@ -934,6 +982,8 @@ function create() {
         updatePlayerDefense();
         updatePlayerProfile(playerProfile, players[id].username, players[id].health, players[id].gold, equippedItems, playerLevel, bossKills);
         playerProfile.setVisible(true);
+        updateXpBar();
+        bottomHud.setVisible(true);
         sideMenuContainer.setVisible(true);
         updatePvpButtonLabel();
         playerDirection = players[id].direction;
@@ -1010,7 +1060,7 @@ function create() {
   socket.on('goldUpdate', (data) => {
     if (data.id === socket.id) {
       gold = data.gold;
-      playerProfile.getByName('goldText').setText(`Altın: ${gold}`);
+      setHudGold(gold);
       localStorage.setItem('gold', gold);
       if (shopContainer) refreshShopPanel();
     }
@@ -1021,7 +1071,23 @@ function create() {
       playerLevel = data.level;
       playerProfile.getByName('levelBadgeText').setText(`${playerLevel}`);
       localStorage.setItem('level', playerLevel);
+      showToast(this, `Seviye atladın! Lv ${playerLevel}`);
+      if (player && !isDead) {
+        fxRing(this, player.x, player.y, 0xffd700, 70, 600);
+        fxBurst(this, player.x, player.y, 0xffd700, 24, 90, 8);
+      }
     }
+  });
+
+  socket.on('xpUpdate', (data) => {
+    playerLevel = data.level;
+    playerXp = data.xp;
+    playerXpMax = data.xpMax;
+    maxLevel = data.maxLevel || maxLevel;
+    playerProfile.getByName('levelBadgeText').setText(`${playerLevel}`);
+    localStorage.setItem('level', playerLevel);
+    updateXpBar();
+    if (data.gained > 0) showXpGain(this, data.gained);
   });
 
   socket.on('bossKillsUpdate', (data) => {
@@ -1118,6 +1184,7 @@ function create() {
     const otherPlayer = otherPlayers[data.id];
     if (otherPlayer && data.currentMap === currentMap) {
       playOtherPlayerSwing(this, otherPlayer);
+      fxCast(this, data.skillId, otherPlayer.x, otherPlayer.y);
     }
   });
 
@@ -1132,6 +1199,24 @@ function create() {
       showDamageText(this, 'boss', data.damage, data.x, data.y);
     }
     bossDataMap[data.mapId] = { ...(bossDataMap[data.mapId] || {}), health: data.health };
+  });
+
+  // Sunucu hareketi kabul etmezse karakteri doğru yere geri al
+  socket.on('moveRejected', (pos) => {
+    if (!player) return;
+    target = null;
+    player.setVelocity(0);
+    player.setPosition(pos.x, pos.y);
+    const h = player.displayHeight;
+    healthBar.setPosition(pos.x, pos.y - h / 2 - 12);
+    playerNameText.setPosition(pos.x, pos.y - h / 2 - 28);
+  });
+
+  socket.on('pvpList', (ids) => { pvpIds = ids; });
+
+  socket.on('bossWarning', (zone) => {
+    if (currentMap !== zone.mapId) return;
+    showBossWarning(this, zone);
   });
 
   socket.on('bossAttack', (data) => {
@@ -1257,6 +1342,9 @@ function createBossSprite(scene, mapId, data) {
   boss.maxHealth = data.maxHealth || data.health;
   boss.alive = data.alive;
   boss.setDepth(1);
+  // Boss arka planda kaybolmasın diye arkasında ışık
+  bossGlow = fxDot(scene, data.x, data.y, 0xffeebb, 210, 0.9).setAlpha(0.4);
+  scene.tweens.add({ targets: bossGlow, alpha: 0.65, duration: 900, yoyo: true, repeat: -1 });
 
   // Boss can barı: isim + arkaplan çubuğu + dolu çubuk + sayısal can, hepsi
   // belirgin renk/kontur ile (oyuncu can çubuklarıyla aynı okunabilir stil).
@@ -1281,6 +1369,7 @@ function createBossSprite(scene, mapId, data) {
 
 function destroyBossSprite() {
   if (boss) { boss.destroy(); boss = null; }
+  if (bossGlow) { bossGlow.destroy(); bossGlow = null; }
   if (bossNameText) { bossNameText.destroy(); bossNameText = null; }
   if (bossHealthText) { bossHealthText.destroy(); bossHealthText = null; }
   if (bossHealthBar) { bossHealthBar.destroy(); bossHealthBar = null; }
@@ -1297,8 +1386,6 @@ function teleportTo(scene, destId) {
 
   mainMap.setVisible(destId === 'main');
   BOSS_MAPS.forEach(m => bossMapImages[m.id].setVisible(destId === m.id));
-  npc.setVisible(destId === 'main');
-  exclamationMark.setVisible(destId === 'main');
 
   if (isBoss) {
     const cfg = BOSS_MAPS.find(m => m.id === destId);
@@ -1308,8 +1395,8 @@ function teleportTo(scene, destId) {
     player.x = GAME_WIDTH / 2;
     player.y = GAME_HEIGHT / 2;
   }
+  socket.emit('changeMap', destId); // önce harita: sunucu ışınlanmaya izin versin
   socket.emit('move', { x: player.x, y: player.y });
-  socket.emit('changeMap', destId);
 
   Object.keys(otherPlayers).forEach(id => removeOtherPlayer(id));
 
@@ -1346,53 +1433,134 @@ function updatePlayerDefense() {
 
 // Profil kartı boyutları (sabit tutulur ki can/boss çubukları her yerden
 // aynı genişlikle hesaplansın).
-const PROFILE_W = 210;
-const PROFILE_H = 150;
-const PROFILE_BAR_W = PROFILE_W - 36;
+const PROFILE_W = 262;
+const PROFILE_H = 90;
+const PROFILE_BAR_W = 168;
 
-// Sağ üst köşede şık, AQW temalı (altın çerçeve + koyu panel) oyuncu kartı.
-// x,y kartın MERKEZİDİR; positionProfileTopRight() her zaman doğru köşeye taşır.
+// Sol üst köşede AQW tarzı oyuncu profili: yuvarlak portre + seviye rozeti,
+// yanında isim, silah ve üst üste binen can/boss çubukları.
+// x,y kartın MERKEZİDİR; positionProfileTopLeft() her zaman doğru köşeye taşır.
 function createPlayerProfile(scene, x, y, username) {
   const w = PROFILE_W, h = PROFILE_H;
   const container = scene.add.container(x, y);
+  const left = -w / 2, top = -h / 2;
 
+  // İsim ve çubukların arkasındaki koyu plaka (portrenin altından başlar)
   const panel = scene.add.graphics();
-  panel.fillStyle(0x0a0a0a, 0.8);
-  panel.fillRoundedRect(-w / 2, -h / 2, w, h, 14);
-  panel.lineStyle(2, 0xFFD700, 0.9);
-  panel.strokeRoundedRect(-w / 2, -h / 2, w, h, 14);
+  panel.fillStyle(0x15100d, 0.92);
+  panel.fillRoundedRect(left + 40, top + 4, w - 40, h - 8, { tl: 0, tr: 10, bl: 0, br: 24 });
+  panel.lineStyle(2, 0x8a6a2f, 1);
+  panel.strokeRoundedRect(left + 40, top + 4, w - 40, h - 8, { tl: 0, tr: 10, bl: 0, br: 24 });
 
-  const avatarCx = -w / 2 + 32;
-  const avatarCy = -h / 2 + 34;
-  const avatarRing = scene.add.circle(avatarCx, avatarCy, 23).setStrokeStyle(2, 0xFFD700, 1);
-  const avatarImage = scene.add.image(avatarCx, avatarCy, 'c1').setDisplaySize(36, 36).setName('avatarImage');
-  const levelBadgeBg = scene.add.circle(avatarCx + 18, avatarCy + 18, 12, 0x8B0000).setStrokeStyle(2, 0xFFD700, 1);
-  const levelBadgeText = scene.add.text(avatarCx + 18, avatarCy + 18, `${playerLevel}`, { fontSize: '12px', color: '#ffffff', fontStyle: 'bold' }).setOrigin(0.5).setName('levelBadgeText');
+  // Portre
+  const avatarCx = left + 40;
+  const avatarCy = 0;
+  const avatarRing = scene.add.circle(avatarCx, avatarCy, 38, 0x2a1d14).setStrokeStyle(4, 0xc9a24a, 1);
+  const avatarInner = scene.add.circle(avatarCx, avatarCy, 32, 0x4a1a12).setStrokeStyle(1, 0x000000, 1);
+  const avatarImage = scene.add.image(avatarCx, avatarCy, 'c1').setDisplaySize(56, 56).setName('avatarImage');
+  const levelBadgeBg = scene.add.circle(avatarCx + 28, avatarCy + 28, 14, 0x1a1a1a).setStrokeStyle(2, 0xc9a24a, 1);
+  const levelBadgeText = scene.add.text(avatarCx + 28, avatarCy + 28, `${playerLevel}`, { fontSize: '13px', color: '#ffffff', fontStyle: 'bold' }).setOrigin(0.5).setName('levelBadgeText');
 
-  const nameText = scene.add.text(14, -h / 2 + 24, username, { fontSize: '15px', color: '#FFD700', fontStyle: 'bold' }).setOrigin(0.5).setName('nameText');
+  const barX = left + 84;
+  const nameText = scene.add.text(barX, top + 17, username, { fontSize: '14px', color: '#ffffff', fontStyle: 'bold', stroke: '#000000', strokeThickness: 3 }).setOrigin(0, 0.5).setName('nameText');
+  const swordText = scene.add.text(barX, top + 33, 'Silah: Yok', { fontSize: '10px', color: '#d8b56a' }).setOrigin(0, 0.5).setName('swordText');
 
-  const barX = -w / 2 + 18;
-  const hpLabel = scene.add.text(barX, -h / 2 + 62, 'CAN', { fontSize: '10px', color: '#ff9999' }).setOrigin(0, 0.5);
-  const hpTrack = scene.add.rectangle(barX, -h / 2 + 76, PROFILE_BAR_W, 13, 0x330000).setOrigin(0, 0.5).setStrokeStyle(1, 0x662222);
-  const hpFill = scene.add.rectangle(barX, -h / 2 + 76, PROFILE_BAR_W, 13, 0xff3b3b).setOrigin(0, 0.5).setName('healthBarFill');
-  const healthText = scene.add.text(0, -h / 2 + 76, `100/100`, { fontSize: '10px', color: '#ffffff' }).setOrigin(0.5).setName('healthText');
+  const makeBar = (cy, track, fill, fillW, fillName) => [
+    scene.add.rectangle(barX, cy, PROFILE_BAR_W, 15, track).setOrigin(0, 0.5).setStrokeStyle(2, 0x000000, 1),
+    scene.add.rectangle(barX, cy, fillW, 15, fill).setOrigin(0, 0.5).setName(fillName),
+    scene.add.rectangle(barX, cy - 4, PROFILE_BAR_W, 5, 0xffffff, 0.14).setOrigin(0, 0.5)
+  ];
+  const barTextStyle = { fontSize: '10px', color: '#ffffff', fontStyle: 'bold', stroke: '#000000', strokeThickness: 2 };
+  const hpBar = makeBar(top + 51, 0x330000, 0xc8202a, PROFILE_BAR_W, 'healthBarFill');
+  const healthText = scene.add.text(barX + PROFILE_BAR_W / 2, top + 51, '100/100', barTextStyle).setOrigin(0.5).setName('healthText');
+  const bossBar = makeBar(top + 69, 0x220033, 0x7b2fbf, 0, 'bossKillsBarFill');
+  const bossKillsText = scene.add.text(barX + PROFILE_BAR_W / 2, top + 69, `Boss ${bossKills}/100`, barTextStyle).setOrigin(0.5).setName('bossKillsText');
 
-  const bossLabel = scene.add.text(barX, -h / 2 + 96, 'BOSS', { fontSize: '10px', color: '#e199ff' }).setOrigin(0, 0.5);
-  const bossTrack = scene.add.rectangle(barX, -h / 2 + 110, PROFILE_BAR_W, 13, 0x220033).setOrigin(0, 0.5).setStrokeStyle(1, 0x552266);
-  const bossFill = scene.add.rectangle(barX, -h / 2 + 110, 0, 13, 0xaa33ff).setOrigin(0, 0.5).setName('bossKillsBarFill');
-  const bossKillsText = scene.add.text(0, -h / 2 + 110, `${bossKills}/100`, { fontSize: '10px', color: '#ffffff' }).setOrigin(0.5).setName('bossKillsText');
-
-  const goldText = scene.add.text(barX, h / 2 - 26, `Altın: ${gold}`, { fontSize: '13px', color: '#ffd700' }).setOrigin(0, 0.5).setName('goldText');
-  const swordText = scene.add.text(barX, h / 2 - 9, `Kılıç: Yok`, { fontSize: '12px', color: '#ff8888' }).setOrigin(0, 0.5).setName('swordText');
+  const goldText = scene.add.text(left + 84, top + h + 9, `Altın: ${gold}`, { fontSize: '15px', color: '#ffd700', fontStyle: 'bold', stroke: '#000000', strokeThickness: 4 }).setOrigin(0, 0.5).setName('goldText');
 
   container.add([
-    panel, avatarRing, avatarImage, levelBadgeBg, levelBadgeText, nameText,
-    hpLabel, hpTrack, hpFill, healthText,
-    bossLabel, bossTrack, bossFill, bossKillsText,
-    goldText, swordText
+    goldText, panel, avatarRing, avatarInner, avatarImage, levelBadgeBg, levelBadgeText, nameText, swordText,
+    ...hpBar, healthText, ...bossBar, bossKillsText
   ]);
   container.setDepth(5);
   return container;
+}
+
+// ---------------- ALT XP ÇUBUĞU + ALTIN (AQW tarzı) ----------------
+const XP_BAR_W = GAME_WIDTH - 12;
+
+// Alt çubuk: sohbet (sol) + skiller (orta) + kısayol ikonları (sağ) + en altta XP
+function createBottomHud(scene) {
+  const container = scene.add.container(GAME_WIDTH / 2, GAME_HEIGHT);
+  const left = -XP_BAR_W / 2;
+  const barY = -9;
+
+  const back = scene.add.graphics();
+  back.fillStyle(0x10141c, 0.95);
+  back.fillRect(-GAME_WIDTH / 2, -64, GAME_WIDTH, 64);
+  back.lineStyle(3, 0x9a7b3f, 1);
+  back.lineBetween(-GAME_WIDTH / 2, -64, GAME_WIDTH / 2, -64);
+  // Çubuğa tıklayınca karakter yürümesin
+  const blocker = scene.add.rectangle(0, -32, GAME_WIDTH, 64, 0x000000, 0.001).setInteractive();
+
+  const track = scene.add.rectangle(left, barY, XP_BAR_W, 12, 0x241c14).setOrigin(0, 0.5).setStrokeStyle(1, 0x9a7b3f, 1);
+  const fill = scene.add.rectangle(left, barY, XP_BAR_W, 12, 0x7b3fbf).setOrigin(0, 0.5).setName('xpFill');
+  const ticks = scene.add.graphics();
+  ticks.lineStyle(2, 0x000000, 0.8);
+  for (let i = 1; i < 20; i++) {
+    const tx = left + (XP_BAR_W / 20) * i;
+    ticks.lineBetween(tx, barY - 6, tx, barY + 6);
+  }
+  const xpText = scene.add.text(0, barY, '', { fontSize: '11px', color: '#ffffff', fontStyle: 'bold', stroke: '#000000', strokeThickness: 3 }).setOrigin(0.5).setName('xpText');
+  container.add([back, blocker, track, fill, ticks, xpText]);
+
+  const tip = scene.add.text(0, -78, '', { fontSize: '12px', color: '#ffffff', backgroundColor: '#000000dd', padding: { x: 8, y: 4 } }).setOrigin(0.5).setVisible(false);
+  const toggle = (isOpen, close, open) => () => {
+    if (isOpen()) return close();
+    closeAllPanels();
+    open();
+  };
+  const icons = [
+    ['❤️', 'Arkadaşlar', () => { closeAllPanels(); openFriends(); }],
+    ['🎒', 'Envanter (E)', toggle(() => inventoryOpen, closeInventory, () => openInventory(scene, inventoryItems, equippedItems))],
+    ['❗', 'Görevler', toggle(() => !!questsContainer, closeQuests, () => openQuests(scene))],
+    ['🗺️', 'Harita (M)', toggle(() => !!mapContainer, closeMap, () => openMap(scene))],
+    ['💰', 'Mağaza', toggle(() => !!shopContainer, closeShop, () => openShop(scene))]
+  ];
+  icons.forEach(([symbol, label, onClick], i) => {
+    const x = GAME_WIDTH / 2 - 34 - (icons.length - 1 - i) * 52;
+    const bg = scene.add.circle(x, -40, 22, 0x2b3345).setStrokeStyle(3, 0x9a7b3f, 1).setInteractive({ useHandCursor: true });
+    const icon = scene.add.text(x, -40, symbol, { fontSize: '21px', padding: { x: 2, y: 4 } }).setOrigin(0.5);
+    bg.on('pointerover', () => { bg.setFillStyle(0x4a5878); tip.setText(label).setPosition(Math.min(x, GAME_WIDTH / 2 - 60), -78).setVisible(true); });
+    bg.on('pointerout', () => { bg.setFillStyle(0x2b3345); tip.setVisible(false); });
+    bg.on('pointerdown', () => { if (!isDead) onClick(); });
+    container.add([bg, icon]);
+  });
+  container.add(tip);
+  container.setDepth(4);
+  return container;
+}
+
+function updateXpBar() {
+  if (!bottomHud) return;
+  const maxed = playerLevel >= maxLevel;
+  const ratio = maxed ? 1 : Phaser.Math.Clamp(playerXp / playerXpMax, 0, 1);
+  bottomHud.getByName('xpFill').width = XP_BAR_W * ratio;
+  bottomHud.getByName('xpText').setText(maxed
+    ? `Seviye ${playerLevel} (MAKS)`
+    : `Seviye ${playerLevel}   ${playerXp} / ${playerXpMax} XP   (%${Math.floor(ratio * 100)})`);
+}
+
+function setHudGold(value) {
+  if (playerProfile) playerProfile.getByName('goldText').setText(`Altın: ${value}`);
+}
+
+function showXpGain(scene, amount) {
+  if (!player || isDead) return;
+  const text = scene.add.text(player.x, player.y - 70, `+${amount} XP`, {
+    fontSize: '18px', color: '#d68bff', fontStyle: 'bold', stroke: '#000000', strokeThickness: 4
+  }).setOrigin(0.5).setDepth(8);
+  scene.tweens.add({ targets: text, y: text.y - 45, alpha: 0, duration: 1400, delay: 300, onComplete: () => text.destroy() });
 }
 
 function setProfileHealth(profile, hp) {
@@ -1406,7 +1574,7 @@ function setProfileHealth(profile, hp) {
 function setProfileBossKills(profile, kills) {
   const clamped = Phaser.Math.Clamp(kills, 0, 100);
   const label = profile.getByName('bossKillsText');
-  if (label) label.setText(`${clamped}/100`);
+  if (label) label.setText(`Boss ${clamped}/100`);
   const fill = profile.getByName('bossKillsBarFill');
   if (fill) fill.width = PROFILE_BAR_W * (clamped / 100);
 }
@@ -1417,29 +1585,88 @@ function updatePlayerProfile(profile, username, health, gold, equipped, level, b
   setProfileHealth(profile, health);
   profile.getByName('levelBadgeText').setText(`${level}`);
   setProfileBossKills(profile, bossKills);
-  profile.getByName('goldText').setText(`Altın: ${gold}`);
+  setHudGold(gold);
   profile.getByName('swordText').setText(`Silah: ${equipped.weapon ? itemDisplayName(equipped.weapon) : 'Yok'}`);
   const avatarImage = profile.getByName('avatarImage');
   if (avatarImage) avatarImage.setTexture(getCharacterTexture(equipped));
 }
 
-// Kart her zaman ekranın sağ üst köşesinde kalsın diye ayrı bir konumlandırma
+// Kart her zaman ekranın sol üst köşesinde kalsın diye ayrı bir konumlandırma
 // fonksiyonu: hem create() içinde hem de resize sırasında kullanılır.
-function positionProfileTopRight(width) {
+function positionProfileTopLeft() {
   if (!playerProfile) return;
-  const margin = 14;
-  playerProfile.setPosition(width - PROFILE_W / 2 - margin, PROFILE_H / 2 + margin);
+  const margin = 12;
+  playerProfile.setPosition(PROFILE_W / 2 + margin, PROFILE_H / 2 + margin);
 }
 
 // ---------------- SKILL ÇUBUĞU (5 skill, AQW tarzı savaş) ----------------
 
+// Skill ikonlarını canvas ile bir kere çizer, texture adını döndürür
+function makeSkillIcon(scene, skill) {
+  const key = 'skillIcon' + skill.id;
+  if (scene.textures.exists(key)) return key;
+  const tex = scene.textures.createCanvas(key, 80, 80);
+  const g = tex.getContext();
+  const col = '#' + skill.color.toString(16).padStart(6, '0');
+  const poly = (pts, fill) => {
+    g.beginPath();
+    pts.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y)));
+    g.closePath(); g.fillStyle = fill; g.fill();
+  };
+  const circle = (x, y, r, fill) => { g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fillStyle = fill; g.fill(); };
+  const line = (x1, y1, x2, y2, w, c) => {
+    g.beginPath(); g.moveTo(x1, y1); g.lineTo(x2, y2);
+    g.lineWidth = w; g.lineCap = 'round'; g.strokeStyle = c; g.stroke();
+  };
+  g.shadowColor = col; g.shadowBlur = 12;
+
+  if (skill.id === 1) { // kılıç
+    line(14, 40, 40, 12, 4, col);
+    poly([[68, 10], [64, 28], [34, 56], [24, 46], [52, 16]], '#f4f6ff');
+    line(62, 16, 32, 48, 2, '#9aa4c0');
+    line(18, 42, 40, 64, 7, col);
+    line(28, 53, 15, 66, 7, '#a0652a');
+    circle(13, 68, 6, '#ffd54a');
+  } else if (skill.id === 2) { // ateş topu
+    poly([[8, 8], [34, 18], [28, 4], [52, 22], [68, 38], [40, 68], [20, 48], [4, 40], [22, 34]], '#ff3b00');
+    circle(46, 48, 24, '#ff7a00');
+    circle(49, 51, 16, '#ffc400');
+    circle(52, 54, 8, '#fff6c0');
+  } else if (skill.id === 3) { // kar tanesi
+    for (let i = 0; i < 6; i++) {
+      g.save(); g.translate(40, 40); g.rotate(i * Math.PI / 3);
+      line(0, 0, 0, -32, 5, col);
+      line(0, -20, -9, -29, 4, '#bfefff');
+      line(0, -20, 9, -29, 4, '#bfefff');
+      g.restore();
+    }
+    poly([[40, 28], [52, 40], [40, 52], [28, 40]], '#ffffff');
+  } else if (skill.id === 4) { // kalp + artı
+    g.beginPath(); g.moveTo(40, 70);
+    g.bezierCurveTo(-8, 38, 14, -4, 40, 24);
+    g.bezierCurveTo(66, -4, 88, 38, 40, 70);
+    g.fillStyle = col; g.fill();
+    line(40, 28, 40, 52, 9, '#ffffff');
+    line(28, 40, 52, 40, 9, '#ffffff');
+  } else { // meteor
+    line(8, 8, 38, 38, 10, col);
+    line(30, 6, 48, 30, 5, '#e0a8ff');
+    line(6, 30, 30, 48, 5, '#e0a8ff');
+    poly([[50, 28], [58, 42], [74, 46], [62, 56], [64, 72], [50, 64], [34, 70], [38, 54], [28, 42], [44, 42]], col);
+    circle(51, 52, 12, '#f3d9ff');
+    circle(51, 52, 6, '#ffffff');
+  }
+  tex.refresh();
+  return key;
+}
+
 function createSkillBar(scene) {
-  const container = scene.add.container(GAME_WIDTH / 2, GAME_HEIGHT - 60);
+  const container = scene.add.container(GAME_WIDTH / 2, GAME_HEIGHT - 40);
   container.setDepth(5);
   skillSlots = [];
 
-  const slotSize = 56;
-  const gap = 12;
+  const slotSize = 44;
+  const gap = 8;
   const totalWidth = SKILLS.length * slotSize + (SKILLS.length - 1) * gap;
   const startX = -totalWidth / 2 + slotSize / 2;
 
@@ -1447,18 +1674,14 @@ function createSkillBar(scene) {
     const sx = startX + index * (slotSize + gap);
 
     // AQW tarzı süslü çerçeve (koyu taban + skill rengi çift kontur + köşe aksanları)
+    // Çerçevenin arkasında nefes alan ışık
+    const glow = fxDot(scene, sx, 0, skill.color, slotSize * 1.7).setAlpha(0.45);
+    container.add(glow);
+    scene.tweens.add({ targets: glow, scaleX: glow.scaleX * 1.18, scaleY: glow.scaleY * 1.18, duration: 800, delay: index * 160, yoyo: true, repeat: -1, ease: 'Sine.easeInOut' });
     drawFancyFrame(scene, container, sx, 0, slotSize, skill.color, { radius: 10 });
 
-    // Skill ikonu: sade geometrik şekil (görsel dosyasına ihtiyaç yok)
-    const icon = scene.add.graphics();
-    icon.fillStyle(skill.color, 1);
-    if (skill.type === 'heal') {
-      icon.fillRect(sx - 3, -slotSize / 2 + 12, 6, 18);
-      icon.fillRect(sx - 9, -slotSize / 2 + 18, 18, 6);
-    } else {
-      icon.fillTriangle(sx, -slotSize / 2 + 10, sx - 10, -slotSize / 2 + 28, sx + 10, -slotSize / 2 + 28);
-    }
-
+    // Skill ikonu: koddan çizilen detaylı ikon
+    const icon = scene.add.image(sx, -6, makeSkillIcon(scene, skill)).setDisplaySize(32, 32);
     const cooldownOverlay = scene.add.rectangle(sx, -slotSize / 2, slotSize - 4, 0, 0x000000, 0.65).setOrigin(0.5, 0);
     const cooldownText = scene.add.text(sx, 2, '', { fontSize: '16px', color: '#ffffff', fontStyle: 'bold' }).setOrigin(0.5).setVisible(false);
     const keyBg = scene.add.graphics();
@@ -1467,15 +1690,15 @@ function createSkillBar(scene) {
     keyBg.lineStyle(1, skill.color, 1);
     keyBg.strokeCircle(sx, slotSize / 2 - 10, 9);
     const keyLabel = scene.add.text(sx, slotSize / 2 - 10, skill.digit, { fontSize: '12px', color: '#ffffff', fontStyle: 'bold' }).setOrigin(0.5);
-    const nameLabel = scene.add.text(sx, slotSize / 2 + 8, skill.name, { fontSize: '9px', color: '#cccccc' }).setOrigin(0.5, 0).setVisible(false);
+    const nameLabel = scene.add.text(sx, -slotSize / 2 - 16, skill.name, { fontSize: '12px', color: '#ffffff', backgroundColor: '#000000dd', padding: { x: 6, y: 3 } }).setOrigin(0.5).setVisible(false);
 
     const hitZone = scene.add.rectangle(sx, 0, slotSize, slotSize, 0xffffff, 0.001).setInteractive({ useHandCursor: true });
     hitZone.on('pointerdown', () => useSkill(scene, index));
-    hitZone.on('pointerover', () => nameLabel.setVisible(true));
-    hitZone.on('pointerout', () => nameLabel.setVisible(false));
+    hitZone.on('pointerover', () => { nameLabel.setVisible(true); icon.setDisplaySize(36, 36); });
+    hitZone.on('pointerout', () => { nameLabel.setVisible(false); icon.setDisplaySize(32, 32); });
 
     container.add([icon, cooldownOverlay, keyBg, keyLabel, cooldownText, nameLabel, hitZone]);
-    skillSlots.push({ cooldownOverlay, cooldownText, slotSize });
+    skillSlots.push({ cooldownOverlay, cooldownText, slotSize, glow, x: sx, wasCooling: false });
   });
 
   return container;
@@ -1483,7 +1706,7 @@ function createSkillBar(scene) {
 
 function positionSkillBarBottomCenter(width, height) {
   if (!skillBarContainer) return;
-  skillBarContainer.setPosition(width / 2, height - 60);
+  skillBarContainer.setPosition(width / 2, height - 40);
 }
 
 // Hedef arama + hasar/heal uygulama: SPACE ve 1-5 tuşları buraya bağlanır.
@@ -1497,7 +1720,7 @@ function useSkill(scene, index) {
   if (skill.type === 'heal') {
     socket.emit('useSkillHeal', { skillId: skill.id });
     skillReadyAt[index] = now + skill.cooldown;
-    showAttackEffect(scene, player.x, player.y, skill.color);
+    fxHeal(scene, player, skill.color);
     return;
   }
 
@@ -1512,15 +1735,14 @@ function useSkill(scene, index) {
 
   // En yakın oyuncuyu ara
   for (let id in otherPlayers) {
+    // PvP kapalıysa oyuncuları hedefleme, boss'a geç
+    if (!pvpEnabled || !pvpIds.includes(id)) continue;
     const otherPlayer = otherPlayers[id];
     const distance = Phaser.Math.Distance.Between(player.x, player.y, otherPlayer.x, otherPlayer.y);
     if (distance < skill.range) {
       const targetX = otherPlayer.x, targetY = otherPlayer.y; // mermi uçarken hedef yok olsa bile bu sabit kalır
       socket.emit('attack', { targetId: id, skillId: skill.id });
-      fireSkillProjectile(scene, player.x, player.y, targetX, targetY, skill.color, () => {
-        showAttackEffect(scene, targetX, targetY, skill.color);
-        showHitPuff(scene, targetX, targetY);
-      });
+      castSkillFx(scene, skill.id, player.x, player.y, targetX, targetY, skill.color);
       return;
     }
   }
@@ -1531,10 +1753,7 @@ function useSkill(scene, index) {
     if (distance < skill.range) {
       const targetX = boss.x, targetY = boss.y; // mermi uçarken boss ölüp 'null' olsa bile bu sabit kalır
       socket.emit('attackBoss', { mapId: currentMap, skillId: skill.id });
-      fireSkillProjectile(scene, player.x, player.y, targetX, targetY, skill.color, () => {
-        showAttackEffect(scene, targetX, targetY, skill.color);
-        showHitPuff(scene, targetX, targetY);
-      });
+      castSkillFx(scene, skill.id, player.x, player.y, targetX, targetY, skill.color);
     }
   }
 }
@@ -1612,9 +1831,18 @@ function updateSkillCooldownsUI(scene) {
       slot.cooldownOverlay.height = slot.slotSize * ratio;
       slot.cooldownText.setText(Math.ceil(remaining / 1000).toString());
       slot.cooldownText.setVisible(true);
+      slot.glow.setVisible(false);
+      slot.wasCooling = true;
     } else {
       slot.cooldownOverlay.height = 0;
       slot.cooldownText.setVisible(false);
+      slot.glow.setVisible(true);
+      if (slot.wasCooling) { // skill hazır olunca parlama
+        slot.wasCooling = false;
+        const flash = fxDot(scene, slot.x, 0, 0xffffff, slot.slotSize);
+        skillBarContainer.add(flash);
+        fxFade(scene, flash, { scaleX: flash.scaleX * 2, scaleY: flash.scaleY * 2 }, 350);
+      }
     }
   });
 }
@@ -1645,7 +1873,8 @@ function handleResize(scene, width, height) {
     if (bossMapImages[cfg.id]) coverImage(bossMapImages[cfg.id], width, height);
   });
 
-  positionProfileTopRight(width);
+  positionProfileTopLeft();
+  if (bottomHud) bottomHud.setPosition(width / 2, height);
   positionSkillBarBottomCenter(width, height);
   positionSideMenu(width);
 
@@ -1693,19 +1922,10 @@ function createPortalCard(scene, container, x, y, title, textureKey, accentColor
 function openMap(scene) {
   mapContainer = scene.add.container(GAME_WIDTH / 2, GAME_HEIGHT / 2);
 
-  // Diğer menülerle (Mağaza / Görevler) aynı stil: koyu panel + altın çerçeve
+  // Diğer menülerle (Mağaza / Görevler) aynı stil
   const panelW = 420, panelH = 420;
-  const bg = scene.add.graphics();
-  bg.fillStyle(0x0a0a0a, 0.94);
-  bg.fillRoundedRect(-panelW / 2, -panelH / 2, panelW, panelH, 14);
-  bg.lineStyle(2, 0xFFD700, 0.95);
-  bg.strokeRoundedRect(-panelW / 2, -panelH / 2, panelW, panelH, 14);
-  mapContainer.add(bg);
-
-  const title = scene.add.text(0, -panelH / 2 + 28, 'Haritalar', {
-    fontSize: '22px', color: '#FFD700', fontStyle: 'bold'
-  }).setOrigin(0.5);
-  mapContainer.add(title);
+  drawPanelFrame(scene, mapContainer, panelW, panelH, 0xFFD700);
+  addPanelTitle(scene, mapContainer, panelH, 'Haritalar');
 
   const subtitle = scene.add.text(0, -panelH / 2 + 52, 'Gitmek istediğin haritayı seç', {
     fontSize: '12px', color: '#aaaaaa'
@@ -1772,13 +1992,7 @@ function openMap(scene) {
     }
   });
 
-  const closeButton = scene.add.text(0, panelH / 2 - 24, 'KAPAT', {
-    fontSize: '16px', color: '#ff5555', fontStyle: 'bold'
-  })
-    .setOrigin(0.5)
-    .setInteractive({ useHandCursor: true })
-    .on('pointerdown', () => closeMap());
-  mapContainer.add(closeButton);
+  addCloseButton(scene, mapContainer, panelH, () => closeMap());
 
   mapContainer.setDepth(3);
 }
@@ -1791,11 +2005,11 @@ function closeMap() {
 }
 
 // ---------------- SAĞ MENÜ (Mağaza / PvP / Maceralar / Görevler vb.) ----------------
+const SIDE_BIG_W = 180, SIDE_SMALL_W = 136;
 
 function createSideMenu(scene) {
   const container = scene.add.container(0, 0);
   container.setDepth(5);
-  const btnW = 150, btnH = 32, gap = 8;
 
   const buttons = [
     { key: 'shop', label: 'Mağaza', onClick: () => { closeAllPanels(); openShop(scene); } },
@@ -1820,35 +2034,156 @@ function createSideMenu(scene) {
         ]);
       }
     }
+    ,{ key: 'friends', label: 'Arkadaşlar', onClick: () => { closeAllPanels(); openFriends(); } }
   ];
 
-  buttons.forEach((btn, i) => {
-    const y = i * (btnH + gap);
-    const bg = scene.add.graphics();
-    bg.fillStyle(0x8B0000, 0.92);
-    bg.fillRoundedRect(-btnW / 2, y - btnH / 2, btnW, btnH, 6);
-    bg.lineStyle(2, 0xFFD700, 1);
-    bg.strokeRoundedRect(-btnW / 2, y - btnH / 2, btnW, btnH, 6);
-    container.add(bg);
+  // AQW sağ menüsü: üstte süslü büyük plakalar (etkinlik tarzı),
+  // altında küçük kırmızı düğmeler. Sıralama sadece görseldir.
+  const big = { adventures: '🧭', dailygift: '🎁', calendar: '📅' };
+  const small = ['news', 'quests', 'shop', 'friends', 'pvp'];
+  const order = Object.keys(big).concat(small);
+  let y = 0;
 
-    const label = scene.add.text(0, y, btn.label, { fontSize: '13px', color: '#ffffff', fontStyle: 'bold' }).setOrigin(0.5);
-    container.add(label);
-    if (btn.key === 'pvp') pvpButtonText = label;
+  order.forEach((key) => {
+    const btn = buttons.find(b => b.key === key);
+    if (!btn) return;
+    const isBig = key in big;
+    const w = isBig ? SIDE_BIG_W : SIDE_SMALL_W;
+    const h = isBig ? 48 : 30;
+    const item = scene.add.container(0, y + h / 2);
+    y += h + (isBig ? 8 : 7);
 
-    const hitZone = scene.add.rectangle(0, y, btnW, btnH, 0xffffff, 0.001).setInteractive({ useHandCursor: true });
-    hitZone.on('pointerover', () => bg.setAlpha(0.7));
-    hitZone.on('pointerout', () => bg.setAlpha(1));
+    const bg = scene.add.image(0, 0, makeMenuButtonTexture(scene, w, h, isBig, false));
+    const label = scene.add.text(isBig ? 14 : 0, 0, btn.label, {
+      fontFamily: AQW_FONT, fontSize: isBig ? '19px' : '15px', color: '#fff6dc', fontStyle: 'bold',
+      stroke: '#2a0500', strokeThickness: 4
+    }).setOrigin(0.5);
+    item.add([bg, label]);
+    if (isBig) {
+      item.add(scene.add.text(-w / 2 + 6, 0, big[key], { fontSize: '26px', padding: { x: 2, y: 5 } }).setOrigin(0.5));
+    } else if (key === 'pvp') {
+      item.add(scene.add.text(-w / 2 - 12, 0, '⚔️', { fontSize: '22px', padding: { x: 2, y: 5 } }).setOrigin(0.5));
+      pvpButtonText = label;
+    }
+
+    const hitZone = scene.add.rectangle(0, 0, w, h, 0xffffff, 0.001).setInteractive({ useHandCursor: true });
+    const hover = (on) => {
+      bg.setTexture(makeMenuButtonTexture(scene, w, h, isBig, on));
+      scene.tweens.add({ targets: item, x: on ? -6 : 0, duration: 120, ease: 'Sine.easeOut' });
+    };
+    hitZone.on('pointerover', () => hover(true));
+    hitZone.on('pointerout', () => hover(false));
     hitZone.on('pointerdown', btn.onClick);
-    container.add(hitZone);
+    item.add(hitZone);
+    container.add(item);
   });
+
+  // "Gizle / Göster": AQW'deki Hide düğmesi
+  const toggle = scene.add.container(0, y + 11);
+  const toggleBg = scene.add.image(0, 0, makeMenuButtonTexture(scene, 80, 22, false, false));
+  const toggleText = scene.add.text(0, 0, 'Gizle', {
+    fontFamily: AQW_FONT, fontSize: '13px', color: '#fff6dc', fontStyle: 'bold', stroke: '#2a0500', strokeThickness: 3
+  }).setOrigin(0.5);
+  const toggleHit = scene.add.rectangle(0, 0, 80, 22, 0xffffff, 0.001).setInteractive({ useHandCursor: true });
+  toggle.add([toggleBg, toggleText, toggleHit]);
+  let hidden = false;
+  toggleHit.on('pointerdown', () => {
+    hidden = !hidden;
+    const others = container.list.filter(o => o !== toggle);
+    others.forEach(o => o.setVisible(!hidden));
+    toggle.y = hidden ? 11 : y + 11;
+    toggleText.setText(hidden ? 'Göster' : 'Gizle');
+  });
+  container.add(toggle);
 
   return container;
 }
 
+// Menü düğmesi görseli: kırmızı plaka + altın çerçeve. Büyük olanlarda uçlar
+// sivri ve kıvrım süslü. Her boyut/durum için bir kere çizilir.
+function makeMenuButtonTexture(scene, w, h, ornate, hover) {
+  const key = 'aqwBtn_' + w + 'x' + h + (ornate ? '_o' : '') + (hover ? '_h' : '');
+  if (scene.textures.exists(key)) return key;
+  const pad = 12;
+  const W = w + pad * 2, H = h + pad * 2;
+  const tex = scene.textures.createCanvas(key, W, H);
+  const g = tex.getContext();
+  const x = pad, y = pad, cy = H / 2;
+
+  const shape = (i) => {
+    g.beginPath();
+    if (ornate) {
+      const t = 14; // sivri uç
+      g.moveTo(x + i, cy);
+      g.quadraticCurveTo(x + t * 0.3 + i, y + h * 0.3, x + t + i, y + i);
+      g.quadraticCurveTo(W / 2, y - 5 + i, x + w - t - i, y + i);
+      g.quadraticCurveTo(x + w - t * 0.3 - i, y + h * 0.3, x + w - i, cy);
+      g.quadraticCurveTo(x + w - t * 0.3 - i, y + h * 0.7, x + w - t - i, y + h - i);
+      g.quadraticCurveTo(W / 2, y + h + 5 - i, x + t + i, y + h - i);
+      g.quadraticCurveTo(x + t * 0.3 + i, y + h * 0.7, x + i, cy);
+    } else {
+      const r = Math.max(2, 5 - i * 0.5);
+      g.moveTo(x + i + r, y + i);
+      g.arcTo(x + w - i, y + i, x + w - i, y + h - i, r);
+      g.arcTo(x + w - i, y + h - i, x + i, y + h - i, r);
+      g.arcTo(x + i, y + h - i, x + i, y + i, r);
+      g.arcTo(x + i, y + i, x + w - i, y + i, r);
+    }
+    g.closePath();
+  };
+  const gradient = (stops) => {
+    const gr = g.createLinearGradient(0, y, 0, y + h);
+    stops.forEach(([p, c]) => gr.addColorStop(p, c));
+    return gr;
+  };
+
+  // gölge + koyu dış hat
+  g.save();
+  g.shadowColor = hover ? '#ffc94a' : 'rgba(0,0,0,0.75)';
+  g.shadowBlur = hover ? 11 : 6;
+  g.shadowOffsetY = hover ? 0 : 3;
+  shape(0);
+  g.fillStyle = '#2a1604';
+  g.fill();
+  g.restore();
+  // altın çerçeve
+  shape(1.5);
+  g.fillStyle = gradient([[0, '#fff1a8'], [0.45, '#d79a2b'], [1, '#7a4a0c']]);
+  g.fill();
+  // kırmızı gövde
+  shape(ornate ? 5 : 4);
+  g.fillStyle = gradient(hover
+    ? [[0, '#f0503c'], [0.5, '#b81a12'], [1, '#6c0804']]
+    : [[0, '#c8362a'], [0.5, '#8c0f0a'], [1, '#470403']]);
+  g.fill();
+  // üst parlama
+  g.save();
+  g.clip();
+  g.fillStyle = 'rgba(255,255,255,0.16)';
+  g.fillRect(x, y, w, h * 0.42);
+  g.restore();
+
+  if (ornate) {
+    // üst ve alt ortada altın kıvrımlar
+    g.strokeStyle = '#ffd867';
+    g.lineWidth = 2;
+    [[y, -1], [y + h, 1]].forEach(([ey, d]) => {
+      [-1, 1].forEach(side => {
+        g.beginPath();
+        g.moveTo(W / 2, ey);
+        g.bezierCurveTo(W / 2 + side * 12, ey + d * 9, W / 2 + side * 30, ey - d * 2, W / 2 + side * 18, ey - d * 3);
+        g.stroke();
+      });
+    });
+  }
+
+  tex.refresh();
+  return key;
+}
+
 function positionSideMenu(width) {
   if (!sideMenuContainer) return;
-  const btnW = 150, btnH = 32;
-  sideMenuContainer.setPosition(width - 14 - btnW / 2, PROFILE_H + 14 + 10 + btnH / 2);
+  sideMenuContainer.setPosition(width - 16 - SIDE_BIG_W / 2, 12);
 }
 
 function updatePvpButtonLabel() {
@@ -1906,9 +2241,9 @@ function openShop(scene) {
   const panelW = 480, panelH = 420;
   drawPanelFrame(scene, shopContainer, panelW, panelH, 0xFFD700);
 
-  const title = scene.add.text(0, -panelH / 2 + 24, 'Mağaza', { fontSize: '22px', color: '#FFD700', fontStyle: 'bold' }).setOrigin(0.5);
+  addPanelTitle(scene, shopContainer, panelH, 'Mağaza');
   const goldLabel = scene.add.text(0, -panelH / 2 + 50, `Altının: ${gold}`, { fontSize: '14px', color: '#ffd700' }).setOrigin(0.5).setName('shopGoldLabel');
-  shopContainer.add([title, goldLabel]);
+  shopContainer.add(goldLabel);
 
   const itemsContainer = scene.add.container(0, 0).setName('shopItems');
   shopContainer.add(itemsContainer);
@@ -1926,11 +2261,7 @@ function openShop(scene) {
     createShopCard(scene, itemsContainer, x, y, slotW, slotH, def);
   });
 
-  const closeButton = scene.add.text(0, panelH / 2 - 20, 'KAPAT', { fontSize: '16px', color: '#ff5555' })
-    .setOrigin(0.5)
-    .setInteractive({ useHandCursor: true })
-    .on('pointerdown', () => closeShop());
-  shopContainer.add(closeButton);
+  addCloseButton(scene, shopContainer, panelH, () => closeShop());
 
   shopContainer.setDepth(3);
 }
@@ -2005,25 +2336,14 @@ function openQuests(scene) {
   questsContainer = scene.add.container(GAME_WIDTH / 2, GAME_HEIGHT / 2);
 
   const panelW = 420, panelH = 360;
-  const bg = scene.add.graphics();
-  bg.fillStyle(0x0a0a0a, 0.92);
-  bg.fillRoundedRect(-panelW / 2, -panelH / 2, panelW, panelH, 14);
-  bg.lineStyle(2, 0xFFD700, 0.9);
-  bg.strokeRoundedRect(-panelW / 2, -panelH / 2, panelW, panelH, 14);
-  questsContainer.add(bg);
+  drawPanelFrame(scene, questsContainer, panelW, panelH, 0xFFD700);
+  addPanelTitle(scene, questsContainer, panelH, 'Görevler');
 
-  const title = scene.add.text(0, -panelH / 2 + 24, 'Görevler', { fontSize: '22px', color: '#FFD700', fontStyle: 'bold' }).setOrigin(0.5);
-  questsContainer.add(title);
-
-  const listContainer = scene.add.container(0, -panelH / 2 + 65).setName('questList');
+  const listContainer = scene.add.container(0, -panelH / 2 + 74).setName('questList');
   questsContainer.add(listContainer);
   renderQuestList(scene, listContainer);
 
-  const closeButton = scene.add.text(0, panelH / 2 - 20, 'KAPAT', { fontSize: '16px', color: '#ff5555' })
-    .setOrigin(0.5)
-    .setInteractive({ useHandCursor: true })
-    .on('pointerdown', () => closeQuests());
-  questsContainer.add(closeButton);
+  addCloseButton(scene, questsContainer, panelH, () => closeQuests());
 
   questsContainer.setDepth(3);
 }
@@ -2047,26 +2367,15 @@ function openInfoPopup(scene, title, lines) {
   infoContainer = scene.add.container(GAME_WIDTH / 2, GAME_HEIGHT / 2);
 
   const panelW = 380, panelH = 280;
-  const bg = scene.add.graphics();
-  bg.fillStyle(0x0a0a0a, 0.95);
-  bg.fillRoundedRect(-panelW / 2, -panelH / 2, panelW, panelH, 14);
-  bg.lineStyle(2, 0xFFD700, 0.9);
-  bg.strokeRoundedRect(-panelW / 2, -panelH / 2, panelW, panelH, 14);
-  infoContainer.add(bg);
-
-  const titleText = scene.add.text(0, -panelH / 2 + 26, title, { fontSize: '20px', color: '#FFD700', fontStyle: 'bold' }).setOrigin(0.5);
-  infoContainer.add(titleText);
+  drawPanelFrame(scene, infoContainer, panelW, panelH, 0xFFD700);
+  addPanelTitle(scene, infoContainer, panelH, title);
 
   const bodyText = scene.add.text(0, -10, lines.join('\n\n'), {
     fontSize: '13px', color: '#ffffff', align: 'center', wordWrap: { width: panelW - 40 }
   }).setOrigin(0.5, 0.3);
   infoContainer.add(bodyText);
 
-  const closeButton = scene.add.text(0, panelH / 2 - 20, 'KAPAT', { fontSize: '16px', color: '#ff5555' })
-    .setOrigin(0.5)
-    .setInteractive({ useHandCursor: true })
-    .on('pointerdown', () => closeInfoPopup());
-  infoContainer.add(closeButton);
+  addCloseButton(scene, infoContainer, panelH, () => closeInfoPopup());
 
   infoContainer.setDepth(3);
 }
@@ -2189,7 +2498,7 @@ function hideItemTooltip() {
 function buildInventoryTabContent(scene, container, type) {
   const items = inventoryItems.filter(i => i.type === type);
   const cols = 5;
-  const slotSize = 56;
+  const slotSize = 44;
   const gap = 14;
   const totalWidth = cols * slotSize + (cols - 1) * gap;
   const startX = -totalWidth / 2 + slotSize / 2;
@@ -2255,8 +2564,7 @@ function openInventory(scene, inventory, equipped) {
   const panelW = 460, panelH = 380;
   drawPanelFrame(scene, inventoryContainer, panelW, panelH, 0xFFD700);
 
-  const title = scene.add.text(0, -panelH / 2 + 24, 'Envanter', { fontSize: '22px', color: '#FFD700', fontStyle: 'bold' }).setOrigin(0.5);
-  inventoryContainer.add(title);
+  addPanelTitle(scene, inventoryContainer, panelH, 'Envanter');
 
   const tabsY = -panelH / 2 + 56;
   const tabWidth = panelW / INVENTORY_TABS.length;
@@ -2287,11 +2595,7 @@ function openInventory(scene, inventory, equipped) {
 
   renderTab(activeInventoryTab);
 
-  const closeButton = scene.add.text(0, panelH / 2 - 20, 'KAPAT', { fontSize: '16px', color: '#ff5555' })
-    .setOrigin(0.5)
-    .setInteractive({ useHandCursor: true })
-    .on('pointerdown', () => closeInventory());
-  inventoryContainer.add(closeButton);
+  addCloseButton(scene, inventoryContainer, panelH, () => closeInventory());
 
   inventoryContainer.setDepth(3);
   inventoryOpen = true;
@@ -2347,7 +2651,7 @@ function ensureSlashTextures(scene) {
     const tex = scene.textures.createCanvas('slashCrescent', S, S);
     const ctx = tex.getContext();
     // dış parlama + camgöbeği kenar
-    ctx.shadowColor = '#33ddff'; ctx.shadowBlur = 8;
+    ctx.shadowColor = '#33ddff'; ctx.shadowBlur = 14;
     ctx.fillStyle = '#22ccff';
     ctx.drawImage(mk(60, 60, 54, 40), 0, 0);
     // içi beyaz
@@ -2385,13 +2689,13 @@ function showSlashCrescent(scene, x, y, facing) {
   ensureSlashTextures(scene);
   const f = facing < 0 ? -1 : 1;
   const slash = scene.add.image(x + f * 34, y - 4, 'slashCrescent');
-  slash.setDepth(6).setScale(0.55 * f, 0.55).setAlpha(0.95).setAngle(-35 * f);
+  slash.setDepth(6).setScale(0.8 * f, 0.8).setAlpha(1).setAngle(-35 * f);
   scene.tweens.add({
     targets: slash,
-    scaleX: 1.0 * f, scaleY: 1.0,
+    scaleX: 1.4 * f, scaleY: 1.4,
     angle: 25 * f,
-    alpha: 0,
-    duration: 260,
+    alpha: { value: 0, ease: 'Cubic.easeIn' },  // önce parlak kalır, sonra söner
+    duration: 340,
     ease: 'Cubic.easeOut',
     onComplete: () => slash.destroy()
   });
@@ -2410,6 +2714,162 @@ function showHitPuff(scene, x, y) {
     duration: 420,
     ease: 'Quad.easeOut',
     onComplete: () => puff.destroy()
+  });
+}
+
+// ---- Skill efektleri (SADECE GÖRSEL: hasar, cooldown, menzil mantığına dokunmaz) ----
+function fxDot(scene, x, y, color, size, depth = 6) {
+  if (!scene.textures.exists('fxDot')) {
+    const tex = scene.textures.createCanvas('fxDot', 64, 64);
+    const ctx = tex.getContext();
+    const gr = ctx.createRadialGradient(32, 32, 2, 32, 32, 32);
+    gr.addColorStop(0, 'rgba(255,255,255,1)');
+    gr.addColorStop(0.4, 'rgba(255,255,255,0.7)');
+    gr.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = gr;
+    ctx.fillRect(0, 0, 64, 64);
+    tex.refresh();
+  }
+  return scene.add.image(x, y, 'fxDot').setTint(color).setDisplaySize(size, size)
+    .setDepth(depth).setBlendMode(Phaser.BlendModes.ADD);
+}
+
+function fxFade(scene, obj, props, duration) {
+  scene.tweens.add({ targets: obj, alpha: 0, ease: 'Cubic.easeOut', duration, ...props, onComplete: () => obj.destroy() });
+}
+
+function fxBurst(scene, x, y, color, count, radius, size) {
+  for (let i = 0; i < count; i++) {
+    const a = (Math.PI * 2 * i) / count + Math.random() * 0.5;
+    const r = radius * (0.5 + Math.random() * 0.5);
+    fxFade(scene, fxDot(scene, x, y, color, size), {
+      x: x + Math.cos(a) * r, y: y + Math.sin(a) * r, scale: 0
+    }, 300 + Math.random() * 250);
+  }
+}
+
+function fxRing(scene, x, y, color, radius, duration) {
+  const ring = scene.add.circle(x, y, radius).setStrokeStyle(4, color, 1).setScale(0.15).setDepth(5);
+  fxFade(scene, ring, { scale: 1 }, duration);
+}
+
+// Kuyruklu mermi
+function fxBolt(scene, fromX, fromY, toX, toY, color, size, duration, onArrive) {
+  const head = fxDot(scene, fromX, fromY, color, size);
+  const core = fxDot(scene, fromX, fromY, 0xffffff, size * 0.45, 7);
+  let lastTrail = 0;
+  scene.tweens.add({
+    targets: [head, core], x: toX, y: toY, duration, ease: 'Quad.easeIn',
+    onUpdate: () => {
+      if (scene.time.now - lastTrail < 20) return;
+      lastTrail = scene.time.now;
+      fxFade(scene, fxDot(scene, head.x + Phaser.Math.Between(-5, 5), head.y + Phaser.Math.Between(-5, 5), color, size * 0.7, 5), { scale: 0 }, 260);
+    },
+    onComplete: () => {
+      if (!head.active) return;
+      head.destroy(); core.destroy();
+      onArrive();
+    }
+  });
+}
+
+// Skill başlarken karakterin ayağında parlama
+function fxCast(scene, skillId, x, y) {
+  const skill = SKILLS.find(s => s.id === skillId);
+  if (!skill || skillId === 1) return;
+  fxRing(scene, x, y + 20, skill.color, 34, 350);
+  fxBurst(scene, x, y, skill.color, 8, 35, 12);
+}
+
+function castSkillFx(scene, skillId, fromX, fromY, toX, toY, color) {
+  fxCast(scene, skillId, fromX, fromY);
+  const hit = () => {
+    showAttackEffect(scene, toX, toY, color);
+    showHitPuff(scene, toX, toY);
+    const light = fxDot(scene, toX, toY, color, 170, 4).setAlpha(0.8);
+    fxFade(scene, light, {}, 450);
+  };
+
+  if (skillId === 2) { // Ateş Topu
+    fxBolt(scene, fromX, fromY, toX, toY, color, 40, 300, () => {
+      hit();
+      fxFade(scene, fxDot(scene, toX, toY, 0xffdd55, 60), { scale: 3 }, 250);
+      fxBurst(scene, toX, toY, 0xff3300, 16, 70, 22);
+      fxBurst(scene, toX, toY, 0xffcc00, 10, 45, 14);
+      fxRing(scene, toX, toY, color, 60, 350);
+    });
+  } else if (skillId === 3) { // Buz Zinciri
+    const links = 12;
+    for (let i = 1; i <= links; i++) {
+      scene.time.delayedCall(i * 18, () => {
+        const t = i / links;
+        const link = scene.add.ellipse(Phaser.Math.Linear(fromX, toX, t), Phaser.Math.Linear(fromY, toY, t), 18, 10)
+          .setStrokeStyle(3, color, 1).setDepth(6)
+          .setRotation(Math.atan2(toY - fromY, toX - fromX) + (i % 2) * 0.7);
+        fxFade(scene, link, {}, 450);
+      });
+    }
+    scene.time.delayedCall(links * 18, () => {
+      hit();
+      for (let i = 0; i < 7; i++) {
+        const spike = scene.add.triangle(toX - 36 + i * 12, toY + 26, 0, 30, 6, 0, 12, 30, 0xbbeeff, 0.9)
+          .setStrokeStyle(1, color).setOrigin(0.5, 1).setDepth(5).setScale(1, 0);
+        scene.tweens.add({
+          targets: spike, scaleY: 0.8 + Math.random() * 0.7, duration: 140, ease: 'Back.easeOut',
+          onComplete: () => fxFade(scene, spike, { delay: 300 }, 300)
+        });
+      }
+      fxRing(scene, toX, toY, color, 55, 400);
+      fxBurst(scene, toX, toY, 0xddffff, 12, 55, 10);
+    });
+  } else if (skillId === 5) { // Yıkım Darbesi
+    fxBolt(scene, toX - 90, toY - 230, toX, toY, color, 72, 380, () => {
+      hit();
+      fxRing(scene, toX, toY, color, 110, 500);
+      fxRing(scene, toX, toY, 0xffffff, 70, 350);
+      fxBurst(scene, toX, toY, color, 24, 110, 26);
+      fxBurst(scene, toX, toY, 0xffffff, 10, 60, 14);
+      fxFade(scene, fxDot(scene, toX, toY, color, 120, 4), { scale: 4 }, 400);
+      scene.cameras.main.shake(220, 0.008);
+    });
+  } else { // Kılıç Vuruşu: eski mermi + kıvılcım
+    fireSkillProjectile(scene, fromX, fromY, toX, toY, color, () => {
+      hit();
+      fxBurst(scene, toX, toY, 0xffee99, 8, 40, 9);
+    });
+  }
+}
+
+// Şifa Dalgası: karakteri takip eden halkalar ve yükselen artılar
+function fxHeal(scene, target, color) {
+  fxFade(scene, fxDot(scene, target.x, target.y, color, 90, 4), { scale: 2.2 }, 500);
+  for (let i = 0; i < 3; i++) {
+    scene.time.delayedCall(i * 140, () => { if (target.active) fxRing(scene, target.x, target.y + 16, color, 55, 450); });
+  }
+  for (let i = 0; i < 10; i++) {
+    scene.time.delayedCall(i * 60, () => {
+      if (!target.active) return;
+      const plus = scene.add.text(target.x + Phaser.Math.Between(-28, 28), target.y + Phaser.Math.Between(-5, 28), '+',
+        { fontSize: '20px', color: '#66ff99', fontStyle: 'bold' }).setOrigin(0.5).setDepth(7);
+      fxFade(scene, plus, { y: plus.y - 50 }, 700);
+    });
+  }
+}
+
+// Boss alan saldırısı uyarısı (hasarı sunucu hesaplar)
+function showBossWarning(scene, zone) {
+  const y = zone.y + 30; // ayak hizası
+  const edge = scene.add.ellipse(zone.x, y, zone.r * 2, zone.r, 0xff0000, 0.2).setStrokeStyle(3, 0xffffff).setDepth(0.95);
+  const fill = scene.add.ellipse(zone.x, y, zone.r * 2, zone.r, 0xff2222, 0.55).setScale(0.05).setDepth(0.96);
+  scene.tweens.add({
+    targets: fill, scale: 1, duration: zone.ms,
+    onComplete: () => {
+      edge.destroy(); fill.destroy();
+      if (currentMap !== zone.mapId) return;
+      fxRing(scene, zone.x, y, 0xffaa00, zone.r, 350);
+      fxBurst(scene, zone.x, y, 0xff5500, 18, zone.r, 26);
+      scene.cameras.main.shake(150, 0.006);
+    }
   });
 }
 
@@ -2599,8 +3059,6 @@ function handlePlayerDeath(scene, token) {
 
             mainMap.setVisible(currentMap === 'main');
             BOSS_MAPS.forEach(m => bossMapImages[m.id].setVisible(currentMap === m.id));
-            npc.setVisible(currentMap === 'main');
-            exclamationMark.setVisible(currentMap === 'main');
             if (!isBossMap) {
               destroyBossSprite();
             }
@@ -2619,7 +3077,7 @@ function handlePlayerDeath(scene, token) {
               stroke: '#000000', strokeThickness: 3
             }).setOrigin(0.5).setDepth(3);
             health = 100;
-            healthText = scene.add.text(10, 10, `Can: ${health}`, { fontSize: '20px', color: '#ffffff' });
+            healthText = scene.add.text(10, 10, `Can: ${health}`, { fontSize: '20px', color: '#ffffff' }).setVisible(false);
             healthBar = scene.add.rectangle(spawnX, spawnY - playerHeight / 2 - 12, 52, 7, 0xff0000).setDepth(3);
             player.setDepth(1);
 
@@ -2647,8 +3105,79 @@ function handlePlayerDeath(scene, token) {
   });
 }
 
+// ---------------- ZIRH PARILTISI (yıldız + baloncuk) ----------------
+// Sadece görsel: sunucuya veri göndermez, oyun mantığına dokunmaz.
+const SPARKLE_COLOR = null;   // null = rengi zırhtan al; sabit renk için örn. 0x55ccff
+const SPARKLE_EVERY = 160;    // ms; küçüldükçe daha çok parıltı
+const sparkleColorCache = {};
+
+// Karakter görselindeki en baskın canlı rengi bulur.
+function getArmorColor(scene, textureKey) {
+  if (SPARKLE_COLOR !== null) return SPARKLE_COLOR;
+  if (sparkleColorCache[textureKey] !== undefined) return sparkleColorCache[textureKey];
+  let color = 0x55ccff;
+  try {
+    const img = scene.textures.get(textureKey).getSourceImage();
+    const c = document.createElement('canvas');
+    c.width = c.height = 48;
+    const g = c.getContext('2d');
+    g.drawImage(img, 0, 0, 48, 48);
+    const d = g.getImageData(0, 0, 48, 48).data;
+    const buckets = {};
+    let best = null;
+    for (let i = 0; i < d.length; i += 4) {
+      const r = d[i], gr = d[i + 1], b = d[i + 2];
+      const max = Math.max(r, gr, b), min = Math.min(r, gr, b);
+      if (d[i + 3] < 200 || max < 110 || (max - min) / max < 0.45) continue;
+      const key = (r >> 6) + ',' + (gr >> 6) + ',' + (b >> 6);
+      const k = buckets[key] || (buckets[key] = { n: 0, r: 0, g: 0, b: 0 });
+      k.n++; k.r += r; k.g += gr; k.b += b;
+      if (!best || k.n > best.n) best = k;
+    }
+    if (best) {
+      color = (Math.round(best.r / best.n) << 16) | (Math.round(best.g / best.n) << 8) | Math.round(best.b / best.n);
+    }
+  } catch (e) { /* okunamazsa buz mavisi kalır */ }
+  sparkleColorCache[textureKey] = color;
+  return color;
+}
+
+function spawnSparkle(scene, sprite) {
+  if (!sprite || !sprite.active || !sprite.visible) return;
+  const now = scene.time.now;
+  if (now < (sprite.nextSparkleAt || 0)) return;
+  sprite.nextSparkleAt = now + SPARKLE_EVERY;
+
+  const color = getArmorColor(scene, 'c1');
+  const x = sprite.x + Phaser.Math.Between(-22, 22);
+  const y = sprite.y + Phaser.Math.FloatBetween(-0.3, 0.45) * sprite.displayHeight;
+  const size = Phaser.Math.Between(3, 6);
+
+  const fx = Math.random() < 0.6
+    ? scene.add.star(x, y, 4, size * 0.35, size, color)
+    : scene.add.circle(x, y, size * 0.6, color, 0.2).setStrokeStyle(1, color, 0.9);
+  fx.setDepth(2).setBlendMode(Phaser.BlendModes.ADD).setScale(0.4);
+
+  scene.tweens.add({
+    targets: fx,
+    y: y - Phaser.Math.Between(18, 40),
+    x: x + Phaser.Math.Between(-8, 8),
+    scale: 1.2,
+    angle: 90,
+    alpha: 0,
+    duration: Phaser.Math.Between(600, 1000),
+    onComplete: () => fx.destroy()
+  });
+}
+
+function updateSparkles(scene) {
+  if (!isDead) spawnSparkle(scene, player);
+  Object.values(otherPlayers).forEach(p => spawnSparkle(scene, p));
+}
+
 function update() {
   updateSkillCooldownsUI(this);
+  updateSparkles(this);
 
   // Yol dışında kalmışsa (ışınlanma, yeniden doğma vb.) en yakın yola al.
   if (player && !isDead && hasWalkLimit(currentMap)) {
@@ -2693,4 +3222,203 @@ if (!token) {
   window.location.href = '/';
 } else {
   initServerSelectScreen();
+}
+
+
+// =====================================================================
+//  SOSYAL: oyuncu menüsü, arkadaşlar, özel mesaj
+// =====================================================================
+let social = { friends: [], requests: [] };
+const pmHistory = {}; // kullanıcı adı -> satırlar
+let socialBox = null;
+let socialView = null; // { type: 'player' | 'friends' | 'chat', name }
+let socialScene = null;
+
+function initSocial(scene) {
+  socialScene = scene;
+  closeSocial();
+
+  socket.on('connect', () => setTimeout(() => socket.emit('socialGet'), 1000));
+  setTimeout(() => socket.emit('socialGet'), 1000);
+
+  socket.on('socialState', (state) => {
+    social = state;
+    if (socialView && socialView.type === 'friends') openFriends(false);
+    if (socialView && socialView.type === 'player') openPlayerMenu(socialView.name);
+  });
+
+  socket.on('privateMessage', (msg) => {
+    const mine = msg.from === socialMyName();
+    const name = mine ? msg.to : msg.from;
+    const line = (mine ? 'Sen' : msg.from) + ': ' + msg.text;
+    (pmHistory[name] = pmHistory[name] || []).push(line);
+    if (pmHistory[name].length > 50) pmHistory[name].shift();
+    if (socialView && socialView.type === 'chat' && socialView.name === name) addPmLine(line);
+    else if (!mine) showToast(socialScene, msg.from + ' sana mesaj attı (Arkadaşlar menüsü)');
+  });
+}
+
+function socialMyName() {
+  return playerNameText ? playerNameText.text : '';
+}
+
+function openPlayerMenuAt(pointer) {
+  for (const id in otherPlayers) {
+    if (otherPlayers[id].getBounds().contains(pointer.worldX, pointer.worldY) && otherPlayersNames[id]) {
+      openPlayerMenu(otherPlayersNames[id].text);
+      socket.emit('socialGet');
+      return true;
+    }
+  }
+  return false;
+}
+
+function socialEl(tag, text, css, parent) {
+  const el = document.createElement(tag);
+  if (text) el.textContent = text; // textContent: kullanıcı adı/mesajla HTML enjekte edilemez
+  if (css) el.style.cssText = css;
+  if (parent) parent.appendChild(el);
+  return el;
+}
+
+function socialButton(text, onClick, parent) {
+  const b = socialEl('button', text, 'margin:3px;padding:7px 12px;background:linear-gradient(#c8362a,#8c0f0a 50%,#470403);color:#fff6dc;border:2px solid #b8862b;border-radius:5px;cursor:pointer;font-weight:bold;font-family:Georgia,serif;text-shadow:1px 1px 2px #000;box-shadow:0 2px 4px #000a', parent);
+  b.onclick = onClick;
+  return b;
+}
+
+function closeSocial() {
+  if (!socialBox) return;
+  socialBox.remove();
+  socialBox = null;
+  socialView = null;
+  // Yazı kutusu kapanırken klavye kilitli kalmasın
+  isChatFocused = false;
+  if (socialScene && socialScene.input && socialScene.input.keyboard) socialScene.input.keyboard.enabled = true;
+}
+
+function createSocialBox(title, type, name) {
+  closeSocial();
+  socialView = { type, name };
+  socialBox = socialEl('div', '', 'position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);width:300px;max-width:92vw;max-height:80vh;overflow-y:auto;background:#1a120df7;color:#fff;border:3px solid #b8862b;outline:2px solid #3a2408;box-shadow:0 8px 24px #000a,inset 0 0 0 1px #8a6a2f99;border-radius:12px;padding:12px;z-index:9000;font-family:Georgia,serif;font-size:14px;text-align:center', document.body);
+  socialEl('div', title, 'font-weight:bold;color:#ffe9a8;font-size:17px;margin-bottom:8px;padding:6px;background:linear-gradient(#8c1a12,#5a0805);border-bottom:1px solid #FFD700;border-radius:7px;text-shadow:1px 1px 2px #000', socialBox);
+  return socialBox;
+}
+
+function openPlayerMenu(name) {
+  const box = createSocialBox(name, 'player', name);
+  if (social.friends.some(f => f.username === name)) {
+    socialButton('Arkadaşlıktan Çıkar', () => socket.emit('friendRemove', name), box);
+  } else {
+    const incoming = social.requests.includes(name);
+    socialButton(incoming ? 'İsteği Kabul Et' : 'Arkadaş Ekle', () => socket.emit('friendAdd', name), box);
+  }
+  socialButton('Mesaj At', () => openPm(name), box);
+  socialButton('Kapat', closeSocial, box);
+}
+
+function openFriends(refresh = true) {
+  const box = createSocialBox('Arkadaşlar', 'friends');
+  if (refresh) socket.emit('socialGet');
+  const row = (text) => {
+    const r = socialEl('div', '', 'border-top:1px solid #553;padding:6px 0', box);
+    socialEl('div', text, '', r);
+    return r;
+  };
+
+  social.requests.forEach(name => {
+    const r = row(name + ' arkadaş olmak istiyor');
+    socialButton('Kabul', () => socket.emit('friendAdd', name), r);
+    socialButton('Reddet', () => socket.emit('friendRemove', name), r);
+  });
+  social.friends.forEach(f => {
+    const r = row((f.online ? '🟢 ' : '⚪ ') + f.username + ' (Lv ' + f.level + ')');
+    socialButton('Mesaj', () => openPm(f.username), r);
+    socialButton('Çıkar', () => socket.emit('friendRemove', f.username), r);
+  });
+  if (!social.friends.length) row('Henüz arkadaşın yok. Bir oyuncuya tıkla.');
+
+  // Arkadaş olmayanlardan gelen mesajlar
+  Object.keys(pmHistory)
+    .filter(n => !social.friends.some(f => f.username === n))
+    .forEach(n => socialButton('Mesajlar: ' + n, () => openPm(n), row('')));
+
+  socialButton('Kapat', closeSocial, box);
+}
+
+function addPmLine(line) {
+  const log = socialBox && socialBox.querySelector('.pm-log');
+  if (!log) return;
+  socialEl('div', line, 'margin:2px 0;word-break:break-word', log);
+  log.scrollTop = log.scrollHeight;
+}
+
+function openPm(name) {
+  const box = createSocialBox('Mesaj: ' + name, 'chat', name);
+  const log = socialEl('div', '', 'height:180px;overflow-y:auto;text-align:left;background:#000a;border-radius:6px;padding:6px', box);
+  log.className = 'pm-log';
+  (pmHistory[name] || []).forEach(addPmLine);
+
+  const input = socialEl('input', '', 'width:100%;box-sizing:border-box;margin:8px 0 4px;padding:7px;border-radius:6px;border:1px solid #FFD700', box);
+  input.maxLength = 150;
+  input.placeholder = 'Mesaj yaz...';
+  const send = () => {
+    const text = input.value.trim();
+    if (!text) return;
+    socket.emit('privateMessage', { to: name, text });
+    input.value = '';
+  };
+  input.addEventListener('keydown', (e) => {
+    e.stopPropagation(); // oyun tuşları tetiklenmesin
+    if (e.key === 'Enter') send();
+    if (e.key === 'Escape') closeSocial();
+  });
+  input.addEventListener('focus', () => {
+    isChatFocused = true;
+    if (socialScene.input.keyboard) socialScene.input.keyboard.enabled = false;
+  });
+  input.addEventListener('blur', () => {
+    isChatFocused = false;
+    if (socialScene.input.keyboard) socialScene.input.keyboard.enabled = true;
+  });
+  socialButton('Gönder', send, box);
+  socialButton('Kapat', closeSocial, box);
+}
+
+// ---------------- SOHBET: sol alta, alt çubuğun içine yerleştirilir ----------------
+let chatDockReady = false;
+
+function initChatDock(scene) {
+  const box = document.getElementById('chat-container');
+  const log = document.getElementById('chat-messages');
+  const input = document.getElementById('chat-input');
+  if (!box || !log || !input) return;
+  const css = (el, styles) => Object.entries(styles).forEach(([k, v]) => el.style.setProperty(k, v, 'important'));
+
+  if (box.parentElement !== document.body) document.body.appendChild(box);
+  let send = document.getElementById('chat-send');
+  if (!send) {
+    send = document.createElement('button');
+    send.id = 'chat-send';
+    send.textContent = 'Gönder';
+    input.insertAdjacentElement('afterend', send);
+    send.onclick = () => input.dispatchEvent(new KeyboardEvent('keypress', { key: 'Enter' }));
+  }
+  css(box, { position: 'fixed', top: 'auto', right: 'auto', width: '420px', height: 'auto', margin: '0', padding: '0', background: 'transparent', border: 'none', 'box-shadow': 'none', 'z-index': '5', 'transform-origin': 'left bottom' });
+  css(log, { height: '130px', 'max-height': '130px', 'overflow-y': 'auto', background: 'transparent', border: 'none', margin: '0 0 16px 0', padding: '0', color: '#ffffff', 'font-size': '13px', 'text-align': 'left', 'text-shadow': '1px 1px 2px #000, -1px -1px 2px #000' });
+  css(input, { width: '330px', height: '30px', 'box-sizing': 'border-box', display: 'inline-block', margin: '0', padding: '0 12px', background: '#05070b', color: '#ffffff', border: '2px solid #9a7b3f', 'border-radius': '15px' });
+  css(send, { width: '74px', height: '30px', 'margin-left': '6px', background: '#2b3345', color: '#ffffff', border: '2px solid #9a7b3f', 'border-radius': '15px', 'font-weight': 'bold', cursor: 'pointer', 'vertical-align': 'top' });
+
+  const place = () => {
+    const r = scene.game.canvas.getBoundingClientRect();
+    const k = r.width / GAME_WIDTH;
+    css(box, { left: (r.left + 8 * k) + 'px', bottom: (window.innerHeight - r.bottom + 24 * k) + 'px', transform: 'scale(' + k + ')' });
+  };
+  place();
+  if (!chatDockReady) {
+    chatDockReady = true;
+    window.addEventListener('resize', () => setTimeout(place, 100));
+    window.addEventListener('scroll', place);
+    scene.scale.on('resize', place);
+  }
 }
