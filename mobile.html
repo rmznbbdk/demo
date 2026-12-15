@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <title>BetaGame Mobil - 2D MMORPG</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="theme-color" content="#000000">
+  <script src="https://cdn.jsdelivr.net/npm/phaser@3.55.2/dist/phaser.min.js"></script>
+  <script src="https://cdn.socket.io/4.8.1/socket.io.min.js"></script>
+  <script>window.IS_MOBILE_PAGE = true;</script>
+  <style>
+    * { -webkit-tap-highlight-color: transparent; }
+    html, body {
+      margin: 0; padding: 0; width: 100%; height: 100%;
+      background: #000; overflow: hidden; overscroll-behavior: none;
+      -webkit-user-select: none; user-select: none;
+      font-family: Verdana, sans-serif; position: fixed; inset: 0;
+      touch-action: manipulation;
+    }
+
+    /* ---- Oyun çerçevesi: tüm ekranı kaplar, Phaser 16:9'u içine sığdırır ---- */
+    #game-frame {
+      position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100dvh;
+      background: #000; touch-action: none; display: none;
+      padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+      box-sizing: border-box;
+    }
+    body.playing #game-frame { display: block; }
+    #game-container { position: absolute; inset: 0; }
+    canvas { display: block; touch-action: none; }
+
+    /* ---- Sohbet (game.js initChatDock mobil modda yönetir) ---- */
+    #chat-container { display: none; color: #fff; z-index: 10; }
+    #chat-messages { font-size: 13px; line-height: 1.35; word-wrap: break-word; overflow-wrap: break-word; white-space: pre-wrap; }
+    #chat-messages .chat-line { display: block; margin: 0 0 6px 0; padding: 2px 0; border-bottom: 1px solid rgba(255,255,255,.08); }
+    #chat-messages .chat-user { color: #FFD700; font-weight: bold; margin-right: 4px; }
+    #chat-messages .chat-text { color: #fff; }
+    #chat-input { font-size: 16px; } /* iOS'ta yazarken yakınlaşmayı engeller */
+    #mobile-chat-toggle { display: none; }
+    body.playing #mobile-chat-toggle { display: block; }
+
+    /* ---- Sunucu seçim ekranı ---- */
+    #server-select-overlay {
+      position: absolute; inset: 0; z-index: 20;
+      background: radial-gradient(ellipse at top, #2a0808 0%, #0a0202 60%, #000 100%);
+      display: flex; flex-direction: column; align-items: center;
+      padding: 3% 4%; box-sizing: border-box; overflow-y: auto; border: 2px solid #3a0d0d;
+    }
+    #server-select-overlay.hidden { display: none; }
+    #server-select-overlay .ss-title { color: #ffd700; font-weight: bold; font-size: clamp(18px, 4vw, 26px); text-shadow: 2px 2px 3px #000; letter-spacing: 1px; margin: 0 0 2px; }
+    #server-select-overlay .ss-subtitle { color: #ffcc66; font-size: clamp(11px, 2vw, 14px); margin-bottom: 14px; }
+    #server-select-overlay .ss-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 14px; width: 100%; max-width: 640px; }
+    #server-select-overlay .ss-row {
+      background: linear-gradient(180deg, #8a1414, #4a0808); border: 1px solid #ffcc33; border-radius: 22px;
+      padding: 10px 16px; display: flex; align-items: center; justify-content: space-between; cursor: pointer;
+    }
+    #server-select-overlay .ss-row:active { transform: scale(.97); }
+    #server-select-overlay .ss-row.full { background: linear-gradient(180deg, #3f3f3f, #1a1a1a); border-color: #777; cursor: not-allowed; opacity: .75; }
+    #server-select-overlay .ss-name { color: #ffe27a; font-weight: bold; font-size: clamp(13px, 2.4vw, 16px); display: flex; align-items: center; gap: 6px; }
+    #server-select-overlay .ss-row.full .ss-name { color: #cfcfcf; }
+    #server-select-overlay .ss-count { color: #ffd700; font-size: 11px; text-align: right; line-height: 1.3; }
+    #server-select-overlay .ss-row.full .ss-count { color: #999; }
+    #server-select-overlay .ss-count b { display: block; font-size: 14px; }
+
+    /* ---- Giriş / Kayıt ekranı (mobil, dikey/yatay çalışır) ---- */
+    #m-login {
+      position: fixed; inset: 0; z-index: 50; overflow-y: auto;
+      background: radial-gradient(ellipse at top, #3a0c0c 0%, #0a0202 60%, #000 100%);
+      display: flex; align-items: center; justify-content: center;
+      padding: 16px; box-sizing: border-box; touch-action: pan-y;
+    }
+    body.playing #m-login { display: none; }
+    .m-card {
+      width: 100%; max-width: 380px; background: #1a120df7; color: #fff;
+      border: 3px solid #b8862b; outline: 2px solid #3a2408; border-radius: 14px;
+      padding: 16px; box-shadow: 0 8px 24px #000a; text-align: center; font-family: Georgia, serif;
+    }
+    .m-logo { font: 900 30px Georgia, serif; color: #ffdb82; text-shadow: 0 2px 0 #57340e, 0 0 14px #ffca5b88; letter-spacing: 1px; }
+    .m-sub { font-size: 11px; letter-spacing: 4px; color: #d6e4ef; margin: 2px 0 14px; }
+    .m-tabs { display: flex; gap: 6px; margin-bottom: 12px; }
+    .m-tab { flex: 1; padding: 9px 0; border-radius: 6px; border: 2px solid #8a6a2f; background: #2b1a10; color: #bba878; font-weight: bold; font-family: Georgia, serif; font-size: 14px; }
+    .m-tab.active { background: linear-gradient(#c8362a, #8c0f0a 50%, #470403); color: #fff6dc; border-color: #b8862b; }
+    .m-input { width: 100%; box-sizing: border-box; margin: 5px 0; padding: 12px; font-size: 16px; border-radius: 8px; border: 2px solid #9a7b3f; background: #05070b; color: #fff; }
+    .m-btn { width: 100%; margin-top: 10px; padding: 13px; font-size: 16px; font-weight: bold; font-family: Georgia, serif; color: #fff6dc; text-shadow: 1px 1px 2px #000; background: linear-gradient(#c8362a, #8c0f0a 50%, #470403); border: 2px solid #b8862b; border-radius: 8px; box-shadow: 0 2px 4px #000a; }
+    .m-btn:active { filter: brightness(1.3); }
+    .m-btn:disabled { opacity: .6; }
+    .m-msg { min-height: 18px; margin-top: 10px; font-size: 13px; color: #ff8a80; }
+    .m-msg.ok { color: #8aff9a; }
+    .m-link { display: inline-block; margin-top: 12px; color: #ffd700; font-size: 12px; text-decoration: none; }
+
+    /* ---- Oyun içi küçük üst düğmeler (tam ekran / çıkış) ---- */
+    #m-tools { position: fixed; top: calc(4px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); z-index: 30; display: none; gap: 6px; }
+    body.playing #m-tools { display: flex; }
+    #m-tools button { width: 34px; height: 28px; padding: 0; border-radius: 8px; background: #2b3345cc; border: 2px solid #9a7b3f; color: #fff; font-size: 15px; touch-action: manipulation; }
+
+    .m-ctrl { display: flex; align-items: center; gap: 6px; margin: 8px 0 2px; font-size: 13px; color: #d8c9a0; }
+    .m-ctrl span { margin-right: 2px; }
+    .m-c { flex: 1; padding: 9px 0; border-radius: 6px; border: 2px solid #8a6a2f; background: #2b1a10; color: #bba878; font-weight: bold; font-family: Georgia, serif; font-size: 13px; }
+    .m-c.active { background: linear-gradient(#2d6a3a, #174020); color: #eaffee; border-color: #8aff9a; }
+    body.joy-on #m-joy { background: #7a0f0fcc; border-color: #ffd700; }
+
+    /* ---- Dikey tutulursa: telefonu yatay çevir uyarısı (sadece oyunda) ---- */
+    #m-rotate {
+      position: fixed; inset: 0; z-index: 100; display: none; background: #000d;
+      color: #ffe9a8; align-items: center; justify-content: center; flex-direction: column;
+      font-family: Georgia, serif; text-align: center; padding: 24px; backdrop-filter: blur(3px);
+    }
+    #m-rotate .ico { font-size: 64px; animation: rot 2s ease-in-out infinite; }
+    @keyframes rot { 0%,30% { transform: rotate(0); } 60%,100% { transform: rotate(-90deg); } }
+    @media (orientation: portrait) { body.playing #m-rotate { display: flex; } }
+  </style>
+</head>
+<body>
+  <!-- GİRİŞ / KAYIT -->
+  <div id="m-login">
+    <div class="m-card">
+      <div class="m-logo">BETAGAME</div>
+      <div class="m-sub">2D MMORPG • MOBİL</div>
+      <div class="m-tabs">
+        <button class="m-tab active" id="tab-login" type="button">Giriş Yap</button>
+        <button class="m-tab" id="tab-register" type="button">Kayıt Ol</button>
+      </div>
+      <input class="m-input" id="m-user" type="text" placeholder="Kullanıcı adı" autocomplete="username" autocapitalize="none" autocorrect="off" maxlength="20">
+      <input class="m-input" id="m-pass" type="password" placeholder="Şifre" autocomplete="current-password" maxlength="40">
+      <div class="m-ctrl"><span>Kontrol:</span>
+        <button class="m-c" data-m="joy" type="button">🕹️ Joystick</button>
+        <button class="m-c" data-m="tap" type="button">👆 Dokunarak</button>
+      </div>
+      <button class="m-btn" id="m-submit" type="button">GİRİŞ YAP</button>
+      <div class="m-msg" id="m-msg"></div>
+      <a class="m-link" href="/">← Ana siteye dön</a>
+    </div>
+  </div>
+
+  <!-- OYUN -->
+  <div id="game-frame">
+    <div id="game-container"></div>
+    <div id="chat-container" style="display:none;">
+      <div id="chat-messages"></div>
+      <input type="text" id="chat-input" placeholder="Mesaj yaz... (max 150)" maxlength="150" autocomplete="off">
+    </div>
+    <div id="server-select-overlay">
+      <div class="ss-title">BetaGame Sunucuları</div>
+      <div class="ss-subtitle" id="ss-subtitle">Yükleniyor...</div>
+      <div class="ss-grid" id="ss-grid"></div>
+    </div>
+  </div>
+
+  <div id="m-tools">
+    <button id="m-joy" type="button" title="Joystick / Dokunarak">🕹️</button>
+    <button id="m-fs" type="button" title="Tam ekran">⛶</button>
+    <button id="m-logout" type="button" title="Çıkış">⏻</button>
+  </div>
+
+  <div id="m-rotate">
+    <div class="ico">📱</div>
+    <h2 style="margin:14px 0 6px">Telefonu yatay çevir</h2>
+    <div style="font-size:14px;color:#d8c9a0">BetaGame en iyi yatay ekranda oynanır.</div>
+  </div>
+
+<script>
+(function () {
+  var mode = 'login';
+  var $ = function (id) { return document.getElementById(id); };
+  var msg = $('m-msg'), btn = $('m-submit');
+
+  function setMode(m) {
+    mode = m;
+    $('tab-login').classList.toggle('active', m === 'login');
+    $('tab-register').classList.toggle('active', m === 'register');
+    btn.textContent = m === 'login' ? 'GİRİŞ YAP' : 'KAYIT OL';
+    $('m-pass').autocomplete = m === 'login' ? 'current-password' : 'new-password';
+    msg.textContent = ''; msg.className = 'm-msg';
+  }
+  $('tab-login').onclick = function () { setMode('login'); };
+  $('tab-register').onclick = function () { setMode('register'); };
+
+  function say(t, ok) { msg.textContent = t; msg.className = 'm-msg' + (ok ? ' ok' : ''); }
+
+  function post(url, body) {
+    return fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  }
+
+  // game.js'in beklediği localStorage anahtarları (mevcut giriş sayfasıyla aynı)
+  function saveSession(d) {
+    localStorage.setItem('token', d.token);
+    localStorage.setItem('x', d.x);
+    localStorage.setItem('y', d.y);
+    localStorage.setItem('gold', d.gold);
+    localStorage.setItem('level', d.level);
+    localStorage.setItem('bossKills', d.bossKills);
+    localStorage.setItem('equipped', JSON.stringify(d.equipped));
+  }
+
+  function submit() {
+    var username = $('m-user').value.trim(), password = $('m-pass').value;
+    if (!username || !password) return say('Kullanıcı adı ve şifre gerekli.');
+    btn.disabled = true; say('Bekleyin...', true);
+    var doLogin = function () {
+      return post('/login', { username: username, password: password }).then(function (r) {
+        if (!r.ok) return r.text().then(function (t) { throw new Error(t || 'Giriş başarısız'); });
+        return r.json();
+      }).then(function (d) { saveSession(d); startPlaying(); });
+    };
+    var p = mode === 'register'
+      ? post('/register', { username: username, password: password }).then(function (r) {
+          if (!r.ok) return r.text().then(function (t) { throw new Error(t || 'Kayıt başarısız'); });
+          return doLogin();
+        })
+      : doLogin();
+    p.catch(function (e) { say(e.message || 'Bağlantı hatası'); }).then(function () { btn.disabled = false; });
+  }
+  btn.onclick = submit;
+  $('m-pass').addEventListener('keydown', function (e) { if (e.key === 'Enter') submit(); });
+
+  var gameLoaded = false;
+  function startPlaying() {
+    document.body.classList.add('playing');
+    if (gameLoaded) return;
+    gameLoaded = true;
+    // game.js token'ı okur; bu yüzden giriş yapıldıktan SONRA yüklenir
+    var s = document.createElement('script');
+    s.src = '/game.js';
+    document.body.appendChild(s);
+  }
+
+  // Tam ekran (iPhone Safari desteklemez, sessizce atlanır)
+  $('m-fs').onclick = function () {
+    var el = document.documentElement;
+    var req = el.requestFullscreen || el.webkitRequestFullscreen;
+    if (document.fullscreenElement || document.webkitFullscreenElement) {
+      (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+    } else if (req) {
+      try { req.call(el); if (screen.orientation && screen.orientation.lock) screen.orientation.lock('landscape').catch(function () {}); } catch (e) {}
+    }
+  };
+  $('m-logout').onclick = function () {
+    if (!confirm('Çıkış yapılsın mı?')) return;
+    ['token', 'x', 'y', 'gold', 'level', 'bossKills', 'equipped'].forEach(function (k) { localStorage.removeItem(k); });
+    location.reload();
+  };
+
+  // Kontrol modu seçici (varsayılan: joystick)
+  var cm = 'joy';
+  try { cm = localStorage.getItem('ctrlMode') === 'tap' ? 'tap' : 'joy'; } catch (e) {}
+  function paintCtrl() {
+    document.querySelectorAll('.m-c').forEach(function (b) { b.classList.toggle('active', b.getAttribute('data-m') === cm); });
+  }
+  document.querySelectorAll('.m-c').forEach(function (b) {
+    b.onclick = function () { cm = b.getAttribute('data-m'); try { localStorage.setItem('ctrlMode', cm); } catch (e) {} paintCtrl(); };
+  });
+  paintCtrl();
+  $('m-joy').onclick = function () { if (window.toggleJoystickMode) window.toggleJoystickMode(); };
+
+  // Daha önce giriş yapılmışsa doğrudan oyuna geç
+  if (localStorage.getItem('token')) startPlaying();
+})();
+</script>
+</body>
+</html>
