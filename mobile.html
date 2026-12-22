@@ -29,7 +29,10 @@
       box-sizing: border-box;
     }
     body.playing #game-frame { display: block; }
-    #game-container { position: absolute; inset: 0; }
+    /* çentik / ana ekran çubuğu olan cihazlarda oyun güvenli alanda kalır */
+    #game-container { position: absolute; top: env(safe-area-inset-top); right: env(safe-area-inset-right); bottom: env(safe-area-inset-bottom); left: env(safe-area-inset-left); }
+    body.playing { background: radial-gradient(ellipse at center, #3a0c0c, #0a0202 70%); }
+    body.playing #game-frame { background: transparent; }
     canvas { display: block; touch-action: none; }
 
     /* ---- Sohbet (game.js initChatDock mobil modda yönetir) ---- */
@@ -254,6 +257,34 @@
   });
   paintCtrl();
   $('m-joy').onclick = function () { if (window.toggleJoystickMode) window.toggleJoystickMode(); };
+
+  // Android telefon/tablet: ilk dokunuşta otomatik tam ekran + yatay
+  function goFull() {
+    if (!document.body.classList.contains('playing')) return;
+    if (document.fullscreenElement || document.webkitFullscreenElement) return;
+    var el = document.documentElement, req = el.requestFullscreen || el.webkitRequestFullscreen;
+    if (!req) return;
+    var p = req.call(el);
+    if (p && p.then) p.then(function () {
+      if (screen.orientation && screen.orientation.lock) screen.orientation.lock('landscape').catch(function () {});
+    }).catch(function () {});
+  }
+  var askedFull = false;
+  document.addEventListener('click', function () { if (!askedFull && document.body.classList.contains('playing')) { askedFull = true; goFull(); } }, true);
+  document.addEventListener('touchend', function () { if (!askedFull && document.body.classList.contains('playing')) { askedFull = true; goFull(); } }, true);
+
+  // Ekran dönünce / boyut değişince oyun yeniden sığdırılır
+  function refit() { setTimeout(function () { window.dispatchEvent(new Event('resize')); }, 350); }
+  window.addEventListener('orientationchange', refit);
+  document.addEventListener('fullscreenchange', refit);
+
+  // iPhone/iPad Safari: tam ekran için ana ekrana eklemek gerekir
+  if (/iPhone|iPad|iPod/.test(navigator.userAgent) && !navigator.standalone) {
+    var tip = document.createElement('div');
+    tip.className = 'm-msg ok';
+    tip.textContent = 'iPhone/iPad’de tam ekran için: Paylaş → Ana Ekrana Ekle';
+    msg.parentNode.appendChild(tip);
+  }
 
   // Daha önce giriş yapılmışsa doğrudan oyuna geç
   if (localStorage.getItem('token')) startPlaying();
