@@ -942,6 +942,7 @@ function create() {
   skillBarContainer = createSkillBar(this);
 
   cursors = this.input.keyboard.createCursorKeys();
+  wasdKeys = this.input.keyboard.addKeys('W,A,S,D', false);
   // createCursorKeys() SPACE tuşunu da otomatik olarak "capture" eder — yani
   // Phaser tarayıcının varsayılan davranışını (input kutusuna boşluk yazmak
   // dahil) SESSİZCE engeller, chat kutusu odakta olsa bile. cursors zaten
@@ -1757,10 +1758,7 @@ function setHudGold(value) {
 
 function showXpGain(scene, amount) {
   if (!player || isDead) return;
-  const text = scene.add.text(player.x, player.y - 70, `+${amount} XP`, {
-    fontSize: '18px', color: '#d68bff', fontStyle: 'bold', stroke: '#000000', strokeThickness: 4
-  }).setOrigin(0.5).setDepth(8);
-  scene.tweens.add({ targets: text, y: text.y - 45, alpha: 0, duration: 1400, delay: 300, onComplete: () => text.destroy() });
+  showFloatingText(scene, player.x, player.y - 75, `+${amount} XP`, { size: 26, color: '#d68bff', stroke: '#2a0645', delay: 250, hold: 700 });
 }
 
 function setProfileHealth(profile, hp) {
@@ -5341,20 +5339,29 @@ function showAttackEffect(scene, x, y, tintColor) {
   });
 }
 
-function showDamageText(scene, targetId, damage, x, y) {
-  const damageText = scene.add.text(x, y - 30, `-${damage}`, { fontSize: '16px', color: '#ff0000' }).setOrigin(0.5);
-  damageText.setDepth(3);
+// ---- Uçan yazılar (AQW tarzı): büyük, kalın konturlu, "pat" diye çıkıp yukarı süzülür ----
+const BIG_HIT = 60; // bu değer ve üstü hasar turuncu ve daha büyük görünür
 
+function showFloatingText(scene, x, y, value, o) {
+  if (isAnyPanelOpen()) return; // açık pencerelerin önüne çıkmasın
+  const text = scene.add.text(x + Phaser.Math.Between(-22, 22), y + Phaser.Math.Between(-10, 10), value, {
+    fontFamily: '"Arial Black", Impact, sans-serif', fontSize: o.size + 'px', fontStyle: 'bold',
+    color: o.color, stroke: o.stroke, strokeThickness: Math.round(o.size / 5), padding: { x: 4, y: 4 }
+  }).setOrigin(0.5).setDepth(8).setScale(0.3);
+  text.setShadow(0, 3, '#000000', 2, true, true);
+  scene.tweens.add({ targets: text, scale: 1, duration: 220, delay: o.delay || 0, ease: 'Back.easeOut' });
   scene.tweens.add({
-    targets: damageText,
-    y: y - 60,
-    alpha: 0,
-    duration: 1000,
-    ease: 'Power1',
-    onComplete: () => {
-      damageText.destroy();
-    }
+    targets: text, y: text.y - 55, alpha: 0, duration: 600, delay: (o.delay || 0) + (o.hold || 550),
+    ease: 'Quad.easeIn', onComplete: () => text.destroy()
   });
+}
+
+function showDamageText(scene, targetId, damage, x, y) {
+  let style;
+  if (targetId === socket.id) style = { size: 30, color: '#ff3b30', stroke: '#2b0000' };     // sen vuruldun
+  else if (damage >= BIG_HIT) style = { size: 40, color: '#ff9a1f', stroke: '#3a1400' };     // güçlü vuruş
+  else style = { size: 28, color: '#ffffff', stroke: '#111111' };                            // normal vuruş
+  showFloatingText(scene, x, y - 45, targetId === socket.id ? `-${damage}` : `${damage}`, style);
 }
 
 function showChatMessage(scene, playerId, message, x, y) {
@@ -5904,6 +5911,34 @@ function updateOverheadBars(scene) {
   }
 }
 
+// ---- WASD ile yürüme: joystick gibi karakterin biraz önüne hedef koyar ----
+let wasdKeys = null;
+let keyDriving = false; // karakteri şu an klavye mi yürütüyor
+
+function updateKeyboardMove() {
+  if (!wasdKeys || !player || !player.active || isDead) { keyDriving = false; return; }
+  if (isChatFocused) Object.values(wasdKeys).forEach(k => k.reset()); // yazarken tuş takılı kalmasın
+
+  const x = (wasdKeys.D.isDown ? 1 : 0) - (wasdKeys.A.isDown ? 1 : 0);
+  const y = (wasdKeys.S.isDown ? 1 : 0) - (wasdKeys.W.isDown ? 1 : 0);
+
+  if ((!x && !y) || isAnyPanelOpen()) {
+    if (keyDriving) { // tuş bırakıldı: hemen dur
+      keyDriving = false;
+      target = null;
+      player.setVelocity(0);
+      emitPlayerMove(true);
+    }
+    return;
+  }
+
+  keyDriving = true;
+  const len = Math.hypot(x, y); // çaprazda hızlanmasın
+  target = { x: player.x + (x / len) * 60, y: player.y + (y / len) * 60 };
+  if (x > 0) { playerDirection = 'right'; player.scaleX = 1; }
+  else if (x < 0) { playerDirection = 'left'; player.scaleX = -1; }
+}
+
 function update(time, delta) {
   updateSkillCooldownsUI(this);
   updateTargetFrame();
@@ -5915,6 +5950,7 @@ function update(time, delta) {
   if (bossLootBadge) bossLootBadge.setVisible(!isAnyPanelOpen());
   updateSparkles(this);
   updateMobileControls(this);
+  updateKeyboardMove();
 
   // Yol dışında kalmışsa (ışınlanma, yeniden doğma vb.) en yakın yola al.
   if (player && !isDead && hasWalkLimit(currentMap)) {
@@ -7033,11 +7069,12 @@ function updateExtraButtons() {
   try { hidden = localStorage.getItem('chatHidden') === '1'; } catch (e) {}
   const btn = uiBtn(chat, '', () => { hidden = !hidden; apply(); });
   btn.id = 'chat-hide';
-  Object.assign(btn.style, { position: 'absolute', right: '0', bottom: '38px', margin: '0', padding: '6px 14px', fontSize: '12px', fontWeight: 'bold',
-    background: 'linear-gradient(#3a4560, #1a2030)', border: '2px solid #9a7b3f', borderRadius: '16px', boxShadow: '0 2px 6px #000a', touchAction: 'manipulation' });
+  Object.assign(btn.style, { position: 'absolute', right: '0', bottom: '36px', margin: '0', padding: '0', width: '24px', height: '24px',
+    lineHeight: '20px', fontSize: '12px', background: '#1a2030cc', border: '1px solid #9a7b3f', borderRadius: '50%', touchAction: 'manipulation' });
   function apply() {
     log.style.setProperty('visibility', hidden ? 'hidden' : 'visible', 'important');
-    btn.textContent = hidden ? '💬 Yazışmaları aç' : '🙈 Gizle';
+    btn.textContent = hidden ? '💬' : '✕';
+    btn.title = hidden ? 'Yazışmaları aç' : 'Yazışmaları gizle';
     try { localStorage.setItem('chatHidden', hidden ? '1' : '0'); } catch (e) {}
   }
   apply();
