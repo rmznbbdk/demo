@@ -1,0 +1,114 @@
+<!doctype html><html lang="tr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BetaGame Yönetici</title><style>
+body{margin:0;padding:16px;background:#17131a;color:#f4ead8;font:15px system-ui,sans-serif}
+input,select,button{font:inherit;padding:8px;border-radius:6px;border:1px solid #6b3a3a;background:#241c28;color:inherit}
+button{background:#7d1420;cursor:pointer}.row{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}
+table{border-collapse:collapse;width:100%}td,th{padding:7px;border-bottom:1px solid #3b2d40;text-align:left}
+#list{overflow:auto}.tk{border:1px solid #6b3a3a;border-radius:8px;padding:10px;margin:8px 0;white-space:pre-wrap;overflow-wrap:anywhere}
+#prof{display:flex;gap:16px;flex-wrap:wrap;align-items:center}#prof img{height:180px;background:radial-gradient(ellipse at 50% 85%,#39ff9a55,#07151f 70%);border-radius:8px;padding:8px}#prof div{white-space:pre-line}tbody tr{cursor:pointer}.sel{background:#3d1f2a}#msg{color:#ffc857;min-height:20px}
+</style></head><body>
+<h2>BetaGame yönetici paneli</h2><div id="msg"></div>
+<div id="login" class="row"><input id="pass" type="password" placeholder="Yönetici şifresi"><button id="enter">Giriş yap</button></div>
+<div id="panel" hidden>
+<div class="row"><input id="ann" placeholder="Herkese duyuru" style="flex:1"><button data-a="announce" data-v="ann">Duyur</button></div>
+<div class="row"><b id="who">Listeden oyuncu seç</b></div>
+<div class="row"><button data-a="kick">Oyundan at</button><button data-a="ban">Banla</button><button data-a="unban">Banı aç</button><button data-a="banip">IP banla</button><button data-a="mute">Sustur</button><button data-a="unmute">Susturmayı aç</button></div>
+<div class="row"><input id="num" type="number" placeholder="Miktar / seviye"><button data-a="gold" data-v="num">Altın ver</button><button data-a="level" data-v="num">Seviye ayarla</button></div>
+<div id="prof"></div>
+<div class="row"><select id="item"></select><button data-a="item" data-v="item">Eşya ver</button><button data-a="removeitem" data-v="item">Eşya sil</button></div>
+<div class="row"><select id="ips"></select><button data-a="unbanip" data-v="ips">IP banını aç</button></div>
+<div class="row"><input id="find" placeholder="Oyuncu ara"></div>
+<div id="list"><table><thead><tr><th>Oyuncu</th><th>Durum</th><th>IP</th><th>Harita</th><th>Seviye</th><th>Altın</th></tr></thead><tbody id="rows"></tbody></table></div>
+<h3>Destek talepleri</h3>
+<div id="tickets"></div>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+let token = '', selected = '', users = [];
+async function api(url, body) {
+  const r = await fetch('/api/admin/' + url, { method: body ? 'POST' : 'GET',
+    headers: { 'Content-Type': 'application/json', 'x-admin': token }, body: body && JSON.stringify(body) });
+  const d = await r.json();
+  if (!r.ok) { $('msg').textContent = d.error; throw new Error(d.error); }
+  return d;
+}
+function fill(sel, list) {
+  const old = sel.value;
+  sel.replaceChildren(...list.map(([v, t]) => new Option(t, v)));
+  if (list.some(x => x[0] === old)) sel.value = old;
+}
+function draw() {
+  const q = $('find').value.toLowerCase();
+  $('rows').replaceChildren(...users.filter(u => u.name.toLowerCase().includes(q)).sort((a, b) => b.online - a.online).map(u => {
+    const tr = document.createElement('tr');
+    if (u.name === selected) tr.className = 'sel';
+    const state = [u.online ? '🟢 Oyunda' : 'Çevrimdışı', u.banned && 'Banlı', u.muted && 'Susturulmuş'].filter(Boolean).join(', ');
+    [u.name, state, u.ip, u.map, u.level, u.gold].forEach(v => tr.insertCell().textContent = v);
+    tr.onclick = () => { pick(u.name); };
+    return tr;
+  }));
+}
+function el(tag, text, parent) {
+  const e = document.createElement(tag); e.textContent = text; parent.appendChild(e); return e;
+}
+async function pick(name) {
+  selected = name; $('who').textContent = 'Seçili: ' + name; draw();
+  $('prof').replaceChildren();
+  const p = await api('profile/' + encodeURIComponent(name));
+  if (selected !== name) return;
+  $('prof').replaceChildren();
+  const img = el('img', '', $('prof')); img.src = '/' + p.character.image; img.alt = p.character.name;
+  el('div', [p.username + (p.online ? ' (oyunda)' : ' (çevrimdışı)'), 'Seviye ' + p.level + ' ' + p.character.className,
+    'Karakter: ' + p.character.name, 'Silah: ' + p.weapon, 'Zırh: ' + p.armor, 'Altın: ' + p.gold, 'Toplam boss: ' + p.totalBossKills,
+    'Eşyalar: ' + p.items.map(i => i.name + ' x' + i.qty).join(', ')].join('\n'), $('prof'));
+}
+let ticketSig = '';
+async function loadTickets() {
+  const list = (await api('tickets')).tickets;
+  const sig = JSON.stringify(list);
+  if (sig === ticketSig) return; // değişmediyse yazdığın cevap silinmesin
+  ticketSig = sig;
+  const box = $('tickets'), drafts = {};
+  box.querySelectorAll('input').forEach(i => drafts[i.dataset.id] = i.value);
+  box.replaceChildren();
+  if (!list.length) el('div', 'Talep yok.', box);
+  list.slice().reverse().sort((a, b) => a.closed - b.closed).forEach(t => {
+    const c = el('div', '', box); c.className = 'tk';
+    el('b', t.username + ': ' + t.subject + (t.closed ? ' (kapalı)' : ' (açık)'), c);
+    t.messages.forEach(m => el('div', m.from + ': ' + m.text, c));
+    const inp = el('input', '', c); inp.placeholder = 'Cevap yaz'; inp.dataset.id = t.id; inp.value = drafts[t.id] || '';
+    const send = async body => { await api('tickets', { id: t.id, ...body }); if (body.text) inp.value = ''; loadTickets(); };
+    el('button', 'Cevapla', c).onclick = () => send({ text: inp.value });
+    el('button', t.closed ? 'Tekrar aç' : 'Kapat', c).onclick = () => send({ closed: !t.closed });
+    el('button', 'Profili gör', c).onclick = () => { pick(t.username); $('who').scrollIntoView(); };
+  });
+}
+async function refresh() {
+  loadTickets();
+  const d = await api('state');
+  users = d.users;
+  fill($('item'), d.items.map(i => [i.id, i.name]));
+  fill($('ips'), d.ips.map(i => [i, i]));
+  draw();
+}
+$('enter').onclick = async () => {
+  token = (await api('login', { password: $('pass').value })).token;
+  $('pass').value = ''; $('msg').textContent = '';
+  $('login').hidden = true; $('panel').hidden = false;
+  refresh();
+  setInterval(refresh, 5000);
+};
+$('pass').onkeydown = e => { if (e.key === 'Enter') $('enter').click(); };
+$('find').oninput = draw;
+document.querySelectorAll('[data-a]').forEach(b => b.onclick = async () => {
+  const action = b.dataset.a, value = b.dataset.v ? $(b.dataset.v).value : '';
+  if (['ban', 'banip'].includes(action) && b.dataset.sure !== selected) {
+    b.dataset.sure = selected; $('msg').textContent = selected + ' için emin misin? Bir daha bas.'; return;
+  }
+  delete b.dataset.sure;
+  await api('action', { action, value, name: selected });
+  $('msg').textContent = 'Tamamlandı.';
+  if (action === 'announce') $('ann').value = '';
+  refresh();
+});
+</script></body></html>
